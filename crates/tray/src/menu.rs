@@ -57,9 +57,19 @@ fn premultiply(image: &mut RgbaImage) {
     }
 }
 
-#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
 pub struct WidgetryTrayMenu {
     entries: Vec<TrayMenuEntry>,
+    single_icon_popup_width: u16,
+}
+
+impl Default for WidgetryTrayMenu {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            single_icon_popup_width: 120,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,7 +169,19 @@ impl WidgetryTrayMenu {
             Ok(())
         }
         validate(&entries, &mut HashSet::new())?;
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            ..Self::default()
+        })
+    }
+
+    /// Sets the content width in logical pixels for popups whose only item is an icon.
+    ///
+    /// This applies to the root menu and its submenus. The default is 120, and the
+    /// content width is at least the icon width. Windows adds the popup frame separately.
+    pub fn with_single_icon_popup_width(mut self, width: u16) -> Self {
+        self.single_icon_popup_width = width;
+        self
     }
 
     pub fn entries(&self) -> &[TrayMenuEntry] {
@@ -206,10 +228,10 @@ impl WidgetryTrayMenu {
 
     pub fn replace(&mut self, entries: Vec<TrayMenuEntry>) -> Result<bool, TrayFailure> {
         let next = Self::new(entries)?;
-        if *self == next {
+        if self.entries == next.entries {
             return Ok(false);
         }
-        *self = next;
+        self.entries = next.entries;
         Ok(true)
     }
 
@@ -309,7 +331,11 @@ impl NativeMenu {
             let item = build_entry(entry, &mut routes)?;
             root.append(item.as_ref()).map_err(menu_failure)?;
         }
-        let bitmaps = Rc::new(RefCell::new(MenuBitmaps::new(&root, model.entries())?));
+        let bitmaps = Rc::new(RefCell::new(MenuBitmaps::new(
+            &root,
+            model.entries(),
+            model.single_icon_popup_width,
+        )?));
         let menu = Self {
             root,
             routes,

@@ -22,6 +22,7 @@ pub(crate) struct MenuBitmaps {
     root: HMENU,
     items: Vec<ItemBitmap>,
     dpi: Option<u32>,
+    single_icon_popup_width: u16,
 }
 
 struct ItemBitmap {
@@ -33,7 +34,11 @@ struct ItemBitmap {
 }
 
 impl MenuBitmaps {
-    pub(crate) fn new(menu: &Menu, entries: &[TrayMenuEntry]) -> Result<Self, TrayFailure> {
+    pub(crate) fn new(
+        menu: &Menu,
+        entries: &[TrayMenuEntry],
+        single_icon_popup_width: u16,
+    ) -> Result<Self, TrayFailure> {
         let root = menu.hpopupmenu() as HMENU;
         let mut items = Vec::new();
         collect_icons(root, entries, &mut items)?;
@@ -41,6 +46,7 @@ impl MenuBitmaps {
             root,
             items,
             dpi: None,
+            single_icon_popup_width,
         })
     }
 
@@ -60,7 +66,8 @@ impl MenuBitmaps {
         let Some(bitmap) = self.centered_bitmap(item.CtlType, item.itemID) else {
             return false;
         };
-        (item.itemWidth, item.itemHeight) = centered::dimensions(bitmap.dpi, bitmap.size);
+        (item.itemWidth, item.itemHeight) =
+            centered::dimensions(self.single_icon_popup_width, bitmap.dpi, bitmap.size);
         true
     }
 
@@ -329,6 +336,45 @@ mod tests {
     }
 
     #[test]
+    fn custom_popup_width_follows_dpi_and_survives_entry_updates() {
+        let mut model = WidgetryTrayMenu::new(vec![test_icon()])
+            .unwrap()
+            .with_single_icon_popup_width(90);
+        assert!(!model.set_enabled("quit", true).unwrap());
+        assert!(model.set_enabled("quit", false).unwrap());
+        let menu = NativeMenu::new(&model).unwrap();
+        let mut bitmaps = menu.bitmaps.borrow_mut();
+        let mut measure = MEASUREITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: bitmaps.items[0].centered_command.unwrap(),
+            ..Default::default()
+        };
+        for (dpi, width, height) in [(96, 90, 19), (144, 135, 28), (192, 180, 38)] {
+            bitmaps.resize(dpi).unwrap();
+            assert!(bitmaps.measure_item(&mut measure));
+            assert_eq!((measure.itemWidth, measure.itemHeight), (width, height));
+        }
+    }
+
+    #[test]
+    fn a_single_icon_submenu_keeps_enough_space_for_the_icon() {
+        let model =
+            WidgetryTrayMenu::new(vec![TrayMenuEntry::submenu("Actions", vec![test_icon()])])
+                .unwrap()
+                .with_single_icon_popup_width(8);
+        let menu = NativeMenu::new(&model).unwrap();
+        let mut bitmaps = menu.bitmaps.borrow_mut();
+        bitmaps.resize(192).unwrap();
+        let mut measure = MEASUREITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: bitmaps.items[0].centered_command.unwrap(),
+            ..Default::default()
+        };
+        assert!(bitmaps.measure_item(&mut measure));
+        assert_eq!((measure.itemWidth, measure.itemHeight), (32, 38));
+    }
+
+    #[test]
     fn a_failed_dpi_update_retains_the_previous_icon_layout_until_retry() {
         let menu = NativeMenu::new(&WidgetryTrayMenu::new(vec![test_icon()]).unwrap()).unwrap();
         let mut bitmaps = menu.bitmaps.borrow_mut();
@@ -358,7 +404,8 @@ mod tests {
             "Actions",
             vec![test_icon(), TrayMenuEntry::item("open", "Open")],
         )])
-        .unwrap();
+        .unwrap()
+        .with_single_icon_popup_width(90);
         let menu = NativeMenu::new(&model).unwrap();
         let mut bitmaps = menu.bitmaps.borrow_mut();
         for (dpi, size) in [(96, 16), (144, 24), (192, 32), (96, 16)] {

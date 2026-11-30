@@ -12,7 +12,6 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::OpenThemeDataForDpi;
 
-const MENU_WIDTH: u32 = 120;
 const ITEM_HEIGHT: u32 = 19;
 const DISABLED_OPACITY: u8 = 128;
 const DEFAULT_DPI: u32 = 96;
@@ -25,9 +24,9 @@ pub(super) fn scale(logical: u32, dpi: u32) -> u32 {
     (logical.saturating_mul(dpi) / DEFAULT_DPI).max(1)
 }
 
-pub(super) fn dimensions(dpi: u32, icon_size: u32) -> (u32, u32) {
+pub(super) fn dimensions(width: u16, dpi: u32, icon_size: u32) -> (u32, u32) {
     (
-        scale(MENU_WIDTH, dpi),
+        scale(u32::from(width), dpi).max(icon_size),
         scale(ITEM_HEIGHT, dpi).max(icon_size),
     )
 }

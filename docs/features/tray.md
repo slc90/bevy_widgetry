@@ -91,10 +91,15 @@ app.insert_resource(
 ```rust
 let icon = TrayMenuIcon::from_png(include_bytes!("../assets/quit.png"))
     .map_err(|failure| failure.into_bevy_error())?;
-let quit = TrayMenuEntry::icon("quit", icon);
+let menu = WidgetryTrayMenu::new(vec![TrayMenuEntry::icon("quit", icon)])
+    .map_err(|failure| failure.into_bevy_error())?
+    .with_single_icon_popup_width(140);
+app.insert_resource(menu);
 ```
 
-纯图标项目只显示图标，点击时仍以其 ID 发出 `WidgetryTrayMenuClick`。图标按打开菜单的显示器缩放，以 100% 缩放时的 16 × 16 像素为基准，保持源图宽高比例，空白区域透明。仅有一个纯图标项目的菜单以 120 逻辑像素为内容宽度基准，图标在行内居中。可通过 `with_enabled` 或 `set_enabled` 禁用。PNG 解码失败时返回 `TrayFailure`。对纯图标项目调用 `set_text` 时返回错误。
+纯图标项目只显示图标，点击时仍以其 ID 发出 `WidgetryTrayMenuClick`。图标按打开菜单的显示器缩放，以 100% 缩放时的 16 × 16 像素为基准，保持源图宽高比例，空白区域透明。可通过 `with_enabled` 或 `set_enabled` 禁用。PNG 解码失败时返回 `TrayFailure`。对纯图标项目调用 `set_text` 时返回错误。
+
+任一层菜单仅含一个纯图标项目时，图标在行内居中。内容宽度默认为 120 逻辑像素，可用 `with_single_icon_popup_width` 指定，最窄也能容纳图标。Windows 会按显示器缩放并计入原生菜单留白。编辑或替换菜单项目会保留已设置的宽度。
 
 ### 接收菜单操作
 
