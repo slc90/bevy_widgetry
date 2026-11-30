@@ -1,19 +1,20 @@
-use super::failure;
+use super::{centered, failure};
 use crate::{TrayFailure, TrayMenuEntry, TrayMenuIcon};
 use bevy_widgetry_diagnostics::ErrorFrame;
 use std::{io, mem::size_of, ptr::null_mut};
 use tray_icon::menu::{ContextMenu, Menu};
-use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, HBITMAP,
     MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSubMenu, HMENU, MENUITEMINFOW, MIIM_BITMAP, SetMenuItemInfoW,
+    GetMenuInfo, GetMenuItemID, GetSubMenu, HMENU, MENUINFO, MENUITEMINFOW, MFT_OWNERDRAW,
+    MIIM_BITMAP, MIIM_FTYPE, MIM_STYLE, MNS_NOCHECK, SetMenuInfo, SetMenuItemInfoW,
 };
 
-const DEFAULT_DPI: u32 = 96;
 const MENU_ICON_SIZE: u32 = 16;
 const BGRA_CHANNELS: usize = 4;
 
@@ -26,6 +27,7 @@ pub(crate) struct MenuBitmaps {
 struct ItemBitmap {
     menu: HMENU,
     position: u32,
+    centered_command: Option<u32>,
     source: TrayMenuIcon,
     bitmap: Option<Bitmap>,
 }
@@ -54,15 +56,48 @@ impl MenuBitmaps {
         self.resize(popup_dpi(anchor)?)
     }
 
+    pub(super) fn measure_item(&self, item: &mut MEASUREITEMSTRUCT) -> bool {
+        let Some(bitmap) = self.centered_bitmap(item.CtlType, item.itemID) else {
+            return false;
+        };
+        (item.itemWidth, item.itemHeight) = centered::dimensions(bitmap.dpi, bitmap.size);
+        true
+    }
+
+    pub(super) fn draw_item(
+        &self,
+        owner: HWND,
+        item: &DRAWITEMSTRUCT,
+    ) -> Option<Result<(), TrayFailure>> {
+        let bitmap = self.centered_bitmap(item.CtlType, item.itemID)?;
+        Some(centered::draw(
+            owner,
+            item,
+            bitmap.handle,
+            bitmap.size,
+            bitmap.dpi,
+        ))
+    }
+
+    fn centered_bitmap(&self, kind: u32, command: u32) -> Option<&Bitmap> {
+        if kind != ODT_MENU {
+            return None;
+        }
+        let item = self
+            .items
+            .iter()
+            .find(|item| item.centered_command == Some(command))?;
+        item.bitmap.as_ref()
+    }
+
     fn resize(&mut self, dpi: u32) -> Result<(), TrayFailure> {
         if self.items.is_empty() || self.dpi == Some(dpi) {
             return Ok(());
         }
         // If an update fails after applying some items, retry every item on the next popup.
         self.dpi = None;
-        let size = (dpi.saturating_mul(MENU_ICON_SIZE) / DEFAULT_DPI).max(1);
         for item in &mut self.items {
-            item.resize(size)?;
+            item.resize(dpi)?;
         }
         self.dpi = Some(dpi);
         Ok(())
@@ -74,14 +109,34 @@ fn collect_icons(
     entries: &[TrayMenuEntry],
     items: &mut Vec<ItemBitmap>,
 ) -> Result<(), TrayFailure> {
+    let centered = centered::single_icon_popup(entries);
+    if centered {
+        hide_check_column(menu)?;
+    }
     for (position, entry) in entries.iter().enumerate() {
         match entry {
-            TrayMenuEntry::Icon { icon, .. } => items.push(ItemBitmap {
-                menu,
-                position: position as u32,
-                source: icon.clone(),
-                bitmap: None,
-            }),
+            TrayMenuEntry::Icon { icon, .. } => {
+                let centered_command = if centered {
+                    // SAFETY: This native item was just appended to the live owning menu.
+                    let command = unsafe { GetMenuItemID(menu, position as i32) };
+                    if command == u32::MAX {
+                        return Err(failure(
+                            "read centered tray menu item ID",
+                            io::Error::last_os_error(),
+                        ));
+                    }
+                    Some(command)
+                } else {
+                    None
+                };
+                items.push(ItemBitmap {
+                    menu,
+                    position: position as u32,
+                    centered_command,
+                    source: icon.clone(),
+                    bitmap: None,
+                });
+            }
             TrayMenuEntry::Submenu { entries, .. } => {
                 // SAFETY: The owning Menu is alive, and Windows validates the position.
                 let submenu = unsafe { GetSubMenu(menu, position as i32) };
@@ -99,13 +154,39 @@ fn collect_icons(
     Ok(())
 }
 
+fn hide_check_column(menu: HMENU) -> Result<(), TrayFailure> {
+    let mut info = MENUINFO {
+        cbSize: size_of::<MENUINFO>() as u32,
+        fMask: MIM_STYLE,
+        ..Default::default()
+    };
+    // SAFETY: The Menu owns the handle and the structure is initialized for a style query.
+    if unsafe { GetMenuInfo(menu, &mut info) } == 0 {
+        return Err(failure(
+            "read icon-only tray menu style",
+            io::Error::last_os_error(),
+        ));
+    }
+    info.dwStyle |= MNS_NOCHECK;
+    // SAFETY: Only the style field is applied to the live menu.
+    if unsafe { SetMenuInfo(menu, &info) } == 0 {
+        return Err(failure(
+            "set icon-only tray menu style",
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
+
 impl ItemBitmap {
-    fn resize(&mut self, size: u32) -> Result<(), TrayFailure> {
-        let bitmap = Bitmap::new(&self.source, size)?;
+    fn resize(&mut self, dpi: u32) -> Result<(), TrayFailure> {
+        let bitmap = Bitmap::new(&self.source, dpi)?;
+        let centered = self.centered_command.is_some();
         let info = MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_BITMAP,
-            hbmpItem: bitmap.0,
+            fMask: if centered { MIIM_FTYPE } else { MIIM_BITMAP },
+            fType: MFT_OWNERDRAW,
+            hbmpItem: bitmap.handle,
             ..Default::default()
         };
         // SAFETY: The owning Menu keeps the handle live. Both bitmaps are live during replacement.
@@ -114,7 +195,7 @@ impl ItemBitmap {
                 failure("set native tray menu bitmap", io::Error::last_os_error()).with_context(
                     ErrorFrame::new("scale tray menu icon")
                         .field("position", self.position)
-                        .field("size", size),
+                        .field("size", bitmap.size),
                 ),
             );
         }
@@ -123,10 +204,15 @@ impl ItemBitmap {
     }
 }
 
-struct Bitmap(HBITMAP);
+struct Bitmap {
+    handle: HBITMAP,
+    size: u32,
+    dpi: u32,
+}
 
 impl Bitmap {
-    fn new(icon: &TrayMenuIcon, size: u32) -> Result<Self, TrayFailure> {
+    fn new(icon: &TrayMenuIcon, dpi: u32) -> Result<Self, TrayFailure> {
+        let size = centered::scale(MENU_ICON_SIZE, dpi);
         let pixels = icon.rasterize(size);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -151,7 +237,7 @@ impl Bitmap {
                 io::Error::last_os_error(),
             ));
         }
-        let bitmap = Self(handle);
+        let bitmap = Self { handle, size, dpi };
         if bits.is_null() {
             return Err(failure(
                 "access native tray menu bitmap",
@@ -173,7 +259,7 @@ impl Bitmap {
 impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: This is an owned bitmap with no menu referring to it and no selected DC.
-        unsafe { DeleteObject(self.0) };
+        unsafe { DeleteObject(self.handle) };
     }
 }
 
@@ -215,15 +301,62 @@ mod tests {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetMenuItemInfoW;
 
     #[test]
+    fn a_single_icon_popup_owns_its_item_layout() {
+        let menu = NativeMenu::new(&WidgetryTrayMenu::new(vec![test_icon()]).unwrap()).unwrap();
+        let mut bitmaps = menu.bitmaps.borrow_mut();
+        let mut info = MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_FTYPE,
+            ..Default::default()
+        };
+        // SAFETY: The owning menu is live and the output buffer matches the requested item data.
+        assert_ne!(
+            unsafe { GetMenuItemInfoW(bitmaps.root, 0, 1, &mut info) },
+            0
+        );
+        assert_ne!(info.fType & MFT_OWNERDRAW, 0);
+        let command = bitmaps.items[0].centered_command.unwrap();
+        for (dpi, width, height) in [(96, 120, 19), (144, 180, 28), (192, 240, 38)] {
+            bitmaps.resize(dpi).unwrap();
+            let mut measure = MEASUREITEMSTRUCT {
+                CtlType: ODT_MENU,
+                itemID: command,
+                ..Default::default()
+            };
+            assert!(bitmaps.measure_item(&mut measure));
+            assert_eq!((measure.itemWidth, measure.itemHeight), (width, height));
+        }
+    }
+
+    #[test]
+    fn a_failed_dpi_update_retains_the_previous_icon_layout_until_retry() {
+        let menu = NativeMenu::new(&WidgetryTrayMenu::new(vec![test_icon()]).unwrap()).unwrap();
+        let mut bitmaps = menu.bitmaps.borrow_mut();
+        bitmaps.resize(96).unwrap();
+        let item = &mut bitmaps.items[0];
+        let menu_handle = std::mem::replace(&mut item.menu, null_mut());
+        let mut measure = MEASUREITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: item.centered_command.unwrap(),
+            ..Default::default()
+        };
+
+        let result = bitmaps.resize(192);
+        bitmaps.items[0].menu = menu_handle;
+        assert!(result.is_err());
+        assert!(bitmaps.measure_item(&mut measure));
+        assert_eq!((measure.itemWidth, measure.itemHeight), (120, 19));
+
+        bitmaps.resize(192).unwrap();
+        assert!(bitmaps.measure_item(&mut measure));
+        assert_eq!((measure.itemWidth, measure.itemHeight), (240, 38));
+    }
+
+    #[test]
     fn native_submenu_bitmaps_follow_dpi_changes_in_both_directions() {
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
-            .unwrap();
-        let icon = TrayMenuIcon::from_png(&png).unwrap();
         let model = WidgetryTrayMenu::new(vec![TrayMenuEntry::submenu(
             "Actions",
-            vec![TrayMenuEntry::icon("quit", icon)],
+            vec![test_icon(), TrayMenuEntry::item("open", "Open")],
         )])
         .unwrap();
         let menu = NativeMenu::new(&model).unwrap();
@@ -232,6 +365,14 @@ mod tests {
             bitmaps.resize(dpi).unwrap();
             assert_eq!(native_dimensions(&bitmaps.items[0]), (size, size));
         }
+    }
+
+    fn test_icon() -> TrayMenuEntry {
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[255, 0, 0, 255], 1, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        TrayMenuEntry::icon("quit", TrayMenuIcon::from_png(&png).unwrap())
     }
 
     fn native_dimensions(item: &ItemBitmap) -> (i32, i32) {

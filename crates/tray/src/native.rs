@@ -1,4 +1,5 @@
 mod bitmaps;
+mod centered;
 
 pub(crate) use bitmaps::MenuBitmaps;
 #[cfg(test)]
@@ -15,11 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tray_icon::{TrayIcon, dpi::PhysicalPosition};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EndMenu, GetClassNameA, HHOOK, MSG, MSGF_MENU, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_MSGFILTER, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_INITMENUPOPUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WindowFromPoint,
+    UnhookWindowsHookEx, WH_MSGFILTER, WM_DRAWITEM, WM_ENTERMENULOOP, WM_EXITMENULOOP,
+    WM_INITMENUPOPUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WindowFromPoint,
 };
 
 #[derive(Default)]
@@ -237,6 +240,29 @@ unsafe extern "system" fn menu_proc(
                 bridge.fail(error);
             }
         }
+        WM_MEASUREITEM | WM_DRAWITEM if wparam == 0 && lparam != 0 => {
+            let bitmaps =
+                menu_context(bridge).and_then(|context| context.bitmaps.borrow().upgrade());
+            if let Some(bitmaps) = bitmaps {
+                let bitmaps = bitmaps.borrow();
+                if message == WM_MEASUREITEM {
+                    // SAFETY: Win32 supplies a writable MEASUREITEMSTRUCT for this synchronous message.
+                    let item = unsafe { &mut *(lparam as *mut MEASUREITEMSTRUCT) };
+                    if bitmaps.measure_item(item) {
+                        return 1;
+                    }
+                } else {
+                    // SAFETY: Win32 supplies a live DRAWITEMSTRUCT for this synchronous message.
+                    let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
+                    if let Some(result) = bitmaps.draw_item(hwnd, item) {
+                        if let Err(error) = result {
+                            bridge.fail(error);
+                        }
+                        return 1;
+                    }
+                }
+            }
+        }
         _ => {}
     }
     // SAFETY: Forward the unchanged message through the existing subclass chain.
@@ -335,7 +361,8 @@ unsafe fn verify_menu_handle(
     use crate::TrayMenuEntry;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
-        MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
+        MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_STATE, MIIM_STRING,
+        MIIM_SUBMENU,
     };
     // SAFETY: The caller retains the owning root throughout recursive verification.
     let count = unsafe { GetMenuItemCount(handle) };
@@ -387,9 +414,13 @@ unsafe fn verify_menu_handle(
                 "native check state differs from host state",
             ));
         }
+        let centered =
+            centered::single_icon_popup(entries) && matches!(entry, TrayMenuEntry::Icon { .. });
+        let expects_bitmap = matches!(entry, TrayMenuEntry::Icon { .. }) && !centered;
         if (info.fType & MFT_SEPARATOR != 0) != expected_text.is_none()
+            || (info.fType & MFT_OWNERDRAW != 0) != centered
             || info.hSubMenu.is_null() == children.is_some()
-            || info.hbmpItem.is_null() == matches!(entry, TrayMenuEntry::Icon { .. })
+            || info.hbmpItem.is_null() == expects_bitmap
         {
             return Err(projection_failure(
                 index,
@@ -585,7 +616,12 @@ mod tests {
         };
         use windows_sys::Win32::{
             Foundation::POINT,
-            UI::WindowsAndMessaging::{GetCursorPos, SendMessageW, WM_INITMENUPOPUP},
+            UI::{
+                Controls::ODT_MENU,
+                WindowsAndMessaging::{
+                    GetCursorPos, GetMenuItemID, SendMessageW, WM_INITMENUPOPUP,
+                },
+            },
         };
 
         let mut png = Vec::new();
@@ -630,6 +666,24 @@ mod tests {
         }
         let queried = take_dpi_query_anchor().unwrap();
         assert_eq!((queried.x, queried.y), (anchor_x, anchor_y));
+        // SAFETY: The test owns the live popup and the requested item is its first row.
+        let command = unsafe { GetMenuItemID(menu.root.hpopupmenu() as _, 0) };
+        let mut item = MEASUREITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: command,
+            ..Default::default()
+        };
+        // SAFETY: The output structure is writable throughout synchronous message dispatch.
+        let handled = unsafe {
+            SendMessageW(
+                icon.window_handle(),
+                WM_MEASUREITEM,
+                0,
+                (&raw mut item) as isize,
+            )
+        };
+        assert_eq!(handled, 1);
+        assert!(item.itemWidth > item.itemHeight && item.itemHeight > 0);
         assert!(crate::bridge::forward_errors(&inbox).is_ok());
     }
 
