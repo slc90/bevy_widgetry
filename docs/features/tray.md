@@ -84,6 +84,18 @@ app.insert_resource(
 
 可操作项目的 ID 在整棵菜单中唯一，包括不同子菜单里的项目。分隔符没有 ID。文字、可用性、勾选状态由宿主 Resource 描述。
 
+### 添加纯图标项目
+
+用 `TrayMenuIcon::from_png` 读取 PNG 字节，再将图标传给 `TrayMenuEntry::icon`。
+
+```rust
+let icon = TrayMenuIcon::from_png(include_bytes!("../assets/quit.png"))
+    .map_err(|failure| failure.into_bevy_error())?;
+let quit = TrayMenuEntry::icon("quit", icon);
+```
+
+纯图标项目只显示图标，点击时仍以其 ID 发出 `WidgetryTrayMenuClick`。图标保持源图的宽高比例，空白区域保持透明。可通过 `with_enabled` 或 `set_enabled` 禁用。PNG 解码失败时返回 `TrayFailure`。对纯图标项目调用 `set_text` 时返回错误。
+
 ### 接收菜单操作
 
 ```rust

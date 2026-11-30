@@ -34,8 +34,17 @@ pub enum TrayError {
     MissingMenuItem {
         id: String,
     },
+    NotTextItem {
+        id: String,
+    },
     NotCheckItem {
         id: String,
+    },
+    MenuIconDecode {
+        source: Box<image::ImageError>,
+    },
+    MenuIconRgba {
+        source: tray_icon::menu::BadIcon,
     },
     MenuProjection {
         detail: &'static str,
@@ -68,7 +77,10 @@ impl fmt::Display for TrayError {
             Self::Wake { .. } => "托盘点击唤醒失败",
             Self::RouteLock => "托盘事件路由锁中毒",
             Self::MissingMenuItem { .. } => "托盘菜单项 ID 不存在",
+            Self::NotTextItem { .. } => "托盘菜单项不支持文字",
             Self::NotCheckItem { .. } => "托盘菜单项不支持勾选状态",
+            Self::MenuIconDecode { .. } => "托盘菜单 PNG 图标解码失败",
+            Self::MenuIconRgba { .. } => "托盘菜单 RGBA 图标转换失败",
             Self::MenuProjection { .. } => "托盘原生菜单未应用期望结构或内容",
             Self::DuplicateMenuId { .. } => "托盘菜单项 ID 重复",
             Self::Menu { .. } => "托盘原生菜单创建失败",
@@ -81,8 +93,9 @@ impl fmt::Display for TrayError {
 impl Error for TrayError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Decode { source } => Some(source.as_ref()),
+            Self::Decode { source } | Self::MenuIconDecode { source } => Some(source.as_ref()),
             Self::Rgba { source, .. } => Some(source),
+            Self::MenuIconRgba { source } => Some(source),
             Self::Create { source } | Self::Register { source, .. } => Some(source),
             Self::Wake { source, .. } => Some(source.as_ref()),
             Self::Menu { source } => Some(source),

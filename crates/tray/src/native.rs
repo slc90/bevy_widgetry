@@ -272,7 +272,7 @@ unsafe fn verify_menu_handle(
     use crate::TrayMenuEntry;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED,
-        MFT_SEPARATOR, MIIM_FTYPE, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
+        MFT_SEPARATOR, MIIM_BITMAP, MIIM_FTYPE, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU,
     };
     // SAFETY: The caller retains the owning root throughout recursive verification.
     let count = unsafe { GetMenuItemCount(handle) };
@@ -285,7 +285,7 @@ unsafe fn verify_menu_handle(
     for (index, entry) in entries.iter().enumerate() {
         let mut info = MENUITEMINFOW {
             cbSize: std::mem::size_of::<MENUITEMINFOW>() as _,
-            fMask: MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE | MIIM_STATE,
+            fMask: MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE | MIIM_STATE | MIIM_BITMAP,
             ..Default::default()
         };
         // SAFETY: Info is writable and initialized with its required size; positions are checked by Windows.
@@ -299,11 +299,13 @@ unsafe fn verify_menu_handle(
             TrayMenuEntry::Item { text, .. } | TrayMenuEntry::Check { text, .. } => {
                 (Some(text.as_str()), None)
             }
+            TrayMenuEntry::Icon { .. } => (Some(""), None),
             TrayMenuEntry::Separator => (None, None),
             TrayMenuEntry::Submenu { text, entries, .. } => (Some(text.as_str()), Some(entries)),
         };
         let expected_enabled = match entry {
             TrayMenuEntry::Item { enabled, .. }
+            | TrayMenuEntry::Icon { enabled, .. }
             | TrayMenuEntry::Check { enabled, .. }
             | TrayMenuEntry::Submenu { enabled, .. } => Some(*enabled),
             TrayMenuEntry::Separator => None,
@@ -324,6 +326,7 @@ unsafe fn verify_menu_handle(
         }
         if (info.fType & MFT_SEPARATOR != 0) != expected_text.is_none()
             || info.hSubMenu.is_null() == children.is_some()
+            || info.hbmpItem.is_null() == matches!(entry, TrayMenuEntry::Icon { .. })
         {
             return Err(projection_failure(
                 index,

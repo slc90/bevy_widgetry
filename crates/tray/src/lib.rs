@@ -11,5 +11,5 @@ mod plugin;
 pub use bridge::{WidgetryTrayClick, WidgetryTrayMenuClick};
 pub use error::{TrayError, TrayFailure};
 
-pub use menu::{TrayMenuEntry, WidgetryTrayMenu};
+pub use menu::{TrayMenuEntry, TrayMenuIcon, WidgetryTrayMenu};
 pub use plugin::{WidgetryTrayPlugin, WidgetryTrayStatus, WidgetryTraySystems};

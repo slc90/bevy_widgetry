@@ -1,14 +1,17 @@
 use super::{GalleryTrayState, close_requests, request_exit, restore_from_tray, restore_hidden};
+use crate::assets::TRAY_EXIT_ICON;
 use crate::i18n::{self, Language, TextKey, TrayKey};
 use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
 use bevy_widgetry::diagnostics::ErrorFrame;
 use bevy_widgetry::tray::{
-    TrayFailure, TrayMenuEntry, WidgetryTrayMenu, WidgetryTrayMenuClick, WidgetryTraySystems,
+    TrayFailure, TrayMenuEntry, TrayMenuIcon, WidgetryTrayMenu, WidgetryTrayMenuClick,
+    WidgetryTraySystems,
 };
 
 const RESTORE: &str = "gallery.restore";
 const EXIT: &str = "gallery.exit";
+const EXIT_ICON: &str = "gallery.exit-icon";
 const CHECK: &str = "demo.check";
 const DISABLED: &str = "demo.disabled";
 const TOGGLE_ENABLED: &str = "demo.toggle-enabled";
@@ -39,6 +42,7 @@ fn label(language: Language, key: TrayKey) -> &'static str {
 }
 
 fn initial_menu(language: Language) -> std::result::Result<WidgetryTrayMenu, TrayFailure> {
+    let exit_icon = TrayMenuIcon::from_png(TRAY_EXIT_ICON)?;
     WidgetryTrayMenu::new(vec![
         TrayMenuEntry::item(RESTORE, label(language, TrayKey::Restore)),
         TrayMenuEntry::Separator,
@@ -56,6 +60,7 @@ fn initial_menu(language: Language) -> std::result::Result<WidgetryTrayMenu, Tra
         ),
         TrayMenuEntry::Separator,
         TrayMenuEntry::item(EXIT, label(language, TrayKey::Exit)),
+        TrayMenuEntry::icon(EXIT_ICON, exit_icon),
     ])
 }
 
@@ -67,8 +72,9 @@ fn dispatch(world: &mut World, mut cursor: Local<MessageCursor<WidgetryTrayMenuC
     for id in ids {
         match id.as_str() {
             RESTORE => restore_hidden(world, "tray_menu"),
-            EXIT => {
+            EXIT | EXIT_ICON => {
                 info!(
+                    item = %id,
                     already_exiting = world.resource::<GalleryTrayState>().exiting,
                     "用户通过托盘菜单请求正常退出 Gallery"
                 );
@@ -207,7 +213,7 @@ fn translate(entries: &mut [TrayMenuEntry], language: Language, renamed: bool) {
                 *text = label(language, TrayKey::Demo).into();
                 translate(entries, language, renamed);
             }
-            TrayMenuEntry::Separator => {}
+            TrayMenuEntry::Icon { .. } | TrayMenuEntry::Separator => {}
         }
     }
 }

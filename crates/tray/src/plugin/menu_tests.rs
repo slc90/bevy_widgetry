@@ -1,8 +1,9 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::*;
-use crate::TrayMenuEntry;
+use crate::{TrayMenuEntry, TrayMenuIcon};
 use bevy_widgetry_test_utils::{DiagnosticPhase, ErrorCapture, LogCapture};
+use image::{ImageEncoder, codecs::png::PngEncoder};
 
 fn app() -> App {
     let icon = TrayIconBuilder::new()
@@ -72,6 +73,55 @@ fn native_id(app: &App) -> tray_icon::menu::MenuId {
         .routes[0]
         .0
         .clone()
+}
+
+#[test]
+fn icon_only_item_projects_and_routes_by_id_while_enabled() {
+    let pixels = image::RgbaImage::from_pixel(16, 16, image::Rgba([229, 57, 53, 255]));
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(
+            &pixels,
+            pixels.width(),
+            pixels.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+    let icon = TrayMenuIcon::from_png(&png).unwrap();
+    let item = TrayMenuEntry::icon("quit", icon);
+    let failure =
+        WidgetryTrayMenu::new(vec![item.clone(), TrayMenuEntry::item("quit", "Quit")]).unwrap_err();
+    assert!(matches!(failure.kind(), TrayError::DuplicateMenuId { .. }));
+
+    let mut app = app();
+    app.insert_resource(WidgetryTrayMenu::new(vec![item]).unwrap());
+    app.update();
+    assert_applied(&app);
+    let mut cursor = app
+        .world()
+        .resource::<Messages<WidgetryTrayMenuClick>>()
+        .get_cursor();
+    activate(&app, &[0]);
+    app.update();
+    let ids: Vec<_> = cursor
+        .read(app.world().resource::<Messages<WidgetryTrayMenuClick>>())
+        .map(|event| event.id.as_str())
+        .collect();
+    assert_eq!(ids, ["quit"]);
+
+    activate(&app, &[0]);
+    let mut menu = app.world_mut().resource_mut::<WidgetryTrayMenu>();
+    let failure = menu.set_text("quit", "Quit").unwrap_err();
+    assert!(matches!(failure.kind(), TrayError::NotTextItem { .. }));
+    assert!(menu.set_enabled("quit", false).unwrap());
+    app.update();
+    assert_applied(&app);
+    assert_eq!(
+        cursor
+            .read(app.world().resource::<Messages<WidgetryTrayMenuClick>>())
+            .count(),
+        0
+    );
 }
 
 #[test]
