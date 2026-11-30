@@ -1,19 +1,25 @@
+mod bitmaps;
+
+pub(crate) use bitmaps::MenuBitmaps;
+#[cfg(test)]
+use bitmaps::take_dpi_query_anchor;
+
 use crate::bridge::Bridge;
 use crate::{TrayError, TrayFailure};
 use bevy_widgetry_diagnostics::ErrorFrame;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tray_icon::TrayIcon;
+use tray_icon::{TrayIcon, dpi::PhysicalPosition};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EndMenu, HHOOK, MSG, MSGF_MENU, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_MSGFILTER, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    CallNextHookEx, EndMenu, GetClassNameA, HHOOK, MSG, MSGF_MENU, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_MSGFILTER, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_INITMENUPOPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WindowFromPoint,
 };
 
 #[derive(Default)]
@@ -51,7 +57,13 @@ impl MenuGesture {
         !self.open.load(Ordering::Relaxed)
     }
 
-    fn filter(&self, message: u32, point: POINT, rect: Option<tray_icon::Rect>) -> MenuInput {
+    fn filter(
+        &self,
+        message: u32,
+        point: POINT,
+        rect: Option<tray_icon::Rect>,
+        over_popup: bool,
+    ) -> MenuInput {
         if !self.open.load(Ordering::Relaxed) {
             return MenuInput::Pass;
         }
@@ -63,6 +75,7 @@ impl MenuGesture {
             };
         }
         if matches!(message, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN)
+            && !over_popup
             && rect.is_some_and(|rect| {
                 let x = f64::from(point.x);
                 let y = f64::from(point.y);
@@ -82,6 +95,8 @@ impl MenuGesture {
 struct Context {
     icon: TrayIcon,
     bridge: Arc<Bridge>,
+    bitmaps: RefCell<Weak<RefCell<MenuBitmaps>>>,
+    popup_anchor: Cell<Option<POINT>>,
 }
 thread_local! { static SESSIONS: RefCell<Vec<Weak<Context>>> = const { RefCell::new(Vec::new()) }; }
 pub(crate) struct MenuSession {
@@ -124,11 +139,38 @@ impl MenuSession {
         let context = Rc::new(Context {
             icon: icon.clone(),
             bridge: bridge.clone(),
+            bitmaps: RefCell::default(),
+            popup_anchor: Cell::default(),
         });
         bridge.gesture.enabled.store(true, Ordering::Relaxed);
         SESSIONS.with(|sessions| sessions.borrow_mut().push(Rc::downgrade(&context)));
         Ok(Self { context, hook })
     }
+
+    pub(crate) fn set_bitmaps(&self, bitmaps: Option<&Rc<RefCell<MenuBitmaps>>>) {
+        *self.context.bitmaps.borrow_mut() = bitmaps.map(Rc::downgrade).unwrap_or_default();
+        self.context.popup_anchor.set(None);
+    }
+}
+
+pub(crate) fn record_menu_anchor(bridge: &Bridge, position: PhysicalPosition<f64>) {
+    if let Some(context) = menu_context(bridge) {
+        // tray-icon reports the sampled position before opening the popup at that same point.
+        context.popup_anchor.set(Some(POINT {
+            x: position.x as i32,
+            y: position.y as i32,
+        }));
+    }
+}
+
+fn menu_context(bridge: &Bridge) -> Option<Rc<Context>> {
+    SESSIONS.with(|sessions| {
+        sessions
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|context| std::ptr::eq(Arc::as_ptr(&context.bridge), bridge))
+    })
 }
 
 impl Drop for MenuSession {
@@ -183,6 +225,18 @@ unsafe extern "system" fn menu_proc(
             bridge.gesture.open.store(false, Ordering::Relaxed);
             bridge.gesture.closing.store(false, Ordering::Relaxed);
         }
+        WM_INITMENUPOPUP => {
+            let projection = menu_context(bridge).and_then(|context| {
+                let anchor = context.popup_anchor.take()?;
+                let bitmaps = context.bitmaps.borrow().upgrade()?;
+                Some((anchor, bitmaps))
+            });
+            if let Some((anchor, bitmaps)) = projection
+                && let Err(error) = bitmaps.borrow_mut().prepare_popup(wparam as _, anchor)
+            {
+                bridge.fail(error);
+            }
+        }
         _ => {}
     }
     // SAFETY: Forward the unchanged message through the existing subclass chain.
@@ -196,19 +250,17 @@ unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM)
         // Release the RefCell borrow before native calls may reenter the hook.
         let contexts: Vec<_> =
             SESSIONS.with(|sessions| sessions.borrow().iter().filter_map(Weak::upgrade).collect());
+        let pressed = matches!(message.message, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN);
+        let over_popup = pressed && is_over_popup(message.pt);
         for context in contexts {
             if context.bridge.gesture.allows_click() {
                 continue;
             }
-            let rect = if matches!(message.message, WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) {
-                context.icon.rect()
-            } else {
-                None
-            };
+            let rect = if pressed { context.icon.rect() } else { None };
             match context
                 .bridge
                 .gesture
-                .filter(message.message, message.pt, rect)
+                .filter(message.message, message.pt, rect, over_popup)
             {
                 MenuInput::Pass => {}
                 MenuInput::Consume => return 1,
@@ -227,6 +279,17 @@ unsafe extern "system" fn menu_filter(code: i32, wparam: WPARAM, lparam: LPARAM)
     }
     // SAFETY: Unrelated input and negative hook codes pass through unchanged.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+fn is_over_popup(point: POINT) -> bool {
+    // The native menu can occupy the same screen pixels as its tray icon.
+    const MENU_CLASS: &[u8] = b"#32768";
+    // SAFETY: Windows locates the topmost window at a screen point without retaining pointers.
+    let window = unsafe { WindowFromPoint(point) };
+    let mut name = [0; MENU_CLASS.len() + 2];
+    // SAFETY: The output buffer has room for the supplied length, including the null terminator.
+    let len = unsafe { GetClassNameA(window, name.as_mut_ptr(), name.len() as i32) };
+    len as usize == MENU_CLASS.len() && &name[..MENU_CLASS.len()] == MENU_CLASS
 }
 
 fn failure(operation: &'static str, source: io::Error) -> TrayFailure {
@@ -390,18 +453,39 @@ mod tests {
         gesture.open.store(true, Ordering::Relaxed);
         let point = POINT { x: 12, y: 22 };
         assert_eq!(
-            gesture.filter(WM_LBUTTONDOWN, point, Some(rect())),
+            gesture.filter(WM_LBUTTONDOWN, point, Some(rect()), false),
             MenuInput::Consume
         );
         assert!(!gesture.allows_click());
-        assert_eq!(gesture.filter(WM_LBUTTONUP, point, None), MenuInput::Close);
+        assert_eq!(
+            gesture.filter(WM_LBUTTONUP, point, None, false),
+            MenuInput::Close
+        );
         gesture.open.store(false, Ordering::Relaxed);
         assert!(gesture.allows_click());
         assert_eq!(
-            gesture.filter(WM_LBUTTONDOWN, point, Some(rect())),
+            gesture.filter(WM_LBUTTONDOWN, point, Some(rect()), false),
             MenuInput::Pass
         );
-        assert_eq!(gesture.filter(WM_LBUTTONUP, point, None), MenuInput::Pass);
+        assert_eq!(
+            gesture.filter(WM_LBUTTONUP, point, None, false),
+            MenuInput::Pass
+        );
+    }
+
+    #[test]
+    fn menu_click_over_the_tray_icon_keeps_the_native_press_and_release() {
+        let gesture = MenuGesture::default();
+        gesture.open.store(true, Ordering::Relaxed);
+        let overlap = POINT { x: 12, y: 22 };
+        assert_eq!(
+            gesture.filter(WM_LBUTTONDOWN, overlap, Some(rect()), true),
+            MenuInput::Pass
+        );
+        assert_eq!(
+            gesture.filter(WM_LBUTTONUP, overlap, None, false),
+            MenuInput::Pass
+        );
     }
 
     #[test]
@@ -409,18 +493,24 @@ mod tests {
         let gesture = MenuGesture::default();
         gesture.open.store(true, Ordering::Relaxed);
         assert_eq!(
-            gesture.filter(WM_LBUTTONDOWN, POINT { x: 100, y: 200 }, Some(rect())),
+            gesture.filter(
+                WM_LBUTTONDOWN,
+                POINT { x: 100, y: 200 },
+                Some(rect()),
+                false
+            ),
             MenuInput::Pass
         );
         assert_eq!(
-            gesture.filter(WM_LBUTTONUP, POINT { x: 100, y: 200 }, None),
+            gesture.filter(WM_LBUTTONUP, POINT { x: 100, y: 200 }, None, false),
             MenuInput::Pass
         );
         assert_eq!(
             gesture.filter(
                 windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
                 POINT::default(),
-                None
+                None,
+                false
             ),
             MenuInput::Pass
         );
@@ -436,7 +526,7 @@ mod tests {
         gesture.open.store(true, Ordering::Relaxed);
         let point = POINT { x: 12, y: 22 };
         assert_eq!(
-            gesture.filter(WM_LBUTTONDOWN, point, Some(rect())),
+            gesture.filter(WM_LBUTTONDOWN, point, Some(rect()), false),
             MenuInput::Consume
         );
         // Escape or native focus loss can exit the menu before the physical release.
@@ -479,6 +569,68 @@ mod tests {
             matches!(error.kind(), TrayError::Native { source, .. } if source.raw_os_error().is_some())
         );
         assert_eq!(menu.root.items().len(), 1);
+    }
+
+    #[test]
+    fn native_popup_dpi_uses_right_release_position_instead_of_current_cursor() {
+        use crate::{
+            TrayMenuEntry, TrayMenuIcon, WidgetryTrayMenu,
+            bridge::{Registration, dispatch_for_test},
+            menu::NativeMenu,
+        };
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        use tray_icon::{
+            Icon, MouseButton, MouseButtonState, Rect, TrayIconBuilder, TrayIconEvent,
+            menu::ContextMenu,
+        };
+        use windows_sys::Win32::{
+            Foundation::POINT,
+            UI::WindowsAndMessaging::{GetCursorPos, SendMessageW, WM_INITMENUPOPUP},
+        };
+
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[255; 4], 1, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        let item = TrayMenuEntry::icon("quit", TrayMenuIcon::from_png(&png).unwrap());
+        let menu = NativeMenu::new(&WidgetryTrayMenu::new(vec![item]).unwrap()).unwrap();
+        let icon = TrayIconBuilder::new()
+            .with_icon(Icon::from_rgba(vec![255; 16 * 16 * 4], 16, 16).unwrap())
+            .with_menu(Box::new(menu.root.clone()))
+            .build()
+            .unwrap();
+        let (bridge, inbox) = Bridge::new(icon.id().clone(), || Ok(()));
+        let _registration = Registration::new(icon.id().clone(), &bridge);
+        let session = MenuSession::new(&icon, &bridge).unwrap();
+        session.set_bitmaps(Some(&menu.bitmaps));
+
+        let mut cursor = POINT::default();
+        // SAFETY: The test supplies a writable POINT and never moves the system cursor.
+        assert_ne!(unsafe { GetCursorPos(&mut cursor) }, 0);
+        let anchor_x = if cursor.x < 0 { 20000 } else { -20000 };
+        let anchor_y = 144;
+        dispatch_for_test(TrayIconEvent::Click {
+            id: icon.id().clone(),
+            position: PhysicalPosition::new(f64::from(anchor_x), f64::from(anchor_y)),
+            rect: Rect {
+                position: PhysicalPosition::new(0.0, 0.0),
+                size: tray_icon::dpi::PhysicalSize::new(16, 16),
+            },
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+        });
+        // SAFETY: The test owns the tray window and popup handle through synchronous dispatch.
+        unsafe {
+            SendMessageW(
+                icon.window_handle(),
+                WM_INITMENUPOPUP,
+                menu.root.hpopupmenu() as usize,
+                0,
+            );
+        }
+        let queried = take_dpi_query_anchor().unwrap();
+        assert_eq!((queried.x, queried.y), (anchor_x, anchor_y));
+        assert!(crate::bridge::forward_errors(&inbox).is_ok());
     }
 
     #[test]

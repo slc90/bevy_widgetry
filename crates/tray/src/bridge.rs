@@ -252,18 +252,30 @@ fn with_routes<T>(
 }
 
 fn dispatch(event: TrayIconEvent) {
-    let (id, state) = match event {
+    enum Input {
+        Left(MouseButtonState),
+        OpenMenu(tray_icon::dpi::PhysicalPosition<f64>),
+    }
+
+    let (id, input) = match event {
         TrayIconEvent::Click {
             id,
             button: MouseButton::Left,
             button_state,
             ..
-        } => (id, button_state),
+        } => (id, Input::Left(button_state)),
         TrayIconEvent::DoubleClick {
             id,
             button: MouseButton::Left,
             ..
-        } => (id, MouseButtonState::Down),
+        } => (id, Input::Left(MouseButtonState::Down)),
+        TrayIconEvent::Click {
+            id,
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+            position,
+            ..
+        } => (id, Input::OpenMenu(position)),
         _ => return,
     };
     let Some(routes) = ROUTES.get() else {
@@ -272,11 +284,18 @@ fn dispatch(event: TrayIconEvent) {
     let bridge = with_routes(routes, &id, "dispatch click", |routes| {
         routes.get(&id).and_then(Weak::upgrade)
     });
-    if let Some(bridge) = bridge
-        && bridge.gesture.tray_input(state)
-    {
-        bridge.notify();
+    if let Some(bridge) = bridge {
+        match input {
+            Input::Left(state) if bridge.gesture.tray_input(state) => bridge.notify(),
+            Input::Left(_) => {}
+            Input::OpenMenu(position) => crate::native::record_menu_anchor(&bridge, position),
+        }
     }
+}
+
+#[cfg(test)]
+pub(super) fn dispatch_for_test(event: TrayIconEvent) {
+    dispatch(event);
 }
 
 pub(crate) fn forward_clicks(

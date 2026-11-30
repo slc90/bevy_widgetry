@@ -1,16 +1,12 @@
-use crate::{TrayError, TrayFailure};
+use crate::{TrayError, TrayFailure, native::MenuBitmaps};
 use bevy::prelude::*;
 use bevy_widgetry_diagnostics::ErrorFrame;
 use image::{DynamicImage, RgbaImage, imageops};
-use std::collections::HashSet;
 use std::sync::Arc;
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 use tray_icon::menu::{
-    CheckMenuItem, Icon, IconMenuItem, IsMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem,
-    Submenu,
+    CheckMenuItem, IsMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
-
-// Muda draws menu icons into a fixed 16x16 bitmap on Windows.
-const MENU_ICON_SIZE: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayMenuIcon(Arc<RgbaImage>);
@@ -27,23 +23,31 @@ impl TrayMenuIcon {
                 )
             })?
             .into_rgba8();
-        let scaled = if image.width().max(image.height()) == MENU_ICON_SIZE {
+        Ok(Self(Arc::new(image)))
+    }
+
+    pub(crate) fn rasterize(&self, size: u32) -> RgbaImage {
+        let mut image = self.0.as_ref().clone();
+        premultiply(&mut image);
+        let scaled = if image.width().max(image.height()) == size {
             image
         } else {
-            resize_menu_icon(image)
+            DynamicImage::ImageRgba8(image)
+                .resize(size, size, imageops::FilterType::Triangle)
+                .into_rgba8()
         };
-        let left = (MENU_ICON_SIZE - scaled.width()) / 2;
-        let top = (MENU_ICON_SIZE - scaled.height()) / 2;
-        let mut bitmap = RgbaImage::new(MENU_ICON_SIZE, MENU_ICON_SIZE);
+        let left = (size - scaled.width()) / 2;
+        let top = (size - scaled.height()) / 2;
+        let mut bitmap = RgbaImage::new(size, size);
         imageops::replace(&mut bitmap, &scaled, i64::from(left), i64::from(top));
-        Ok(Self(Arc::new(bitmap)))
+        bitmap
     }
 }
 
-fn resize_menu_icon(mut image: RgbaImage) -> RgbaImage {
+fn premultiply(image: &mut RgbaImage) {
     const FULL_ALPHA: u16 = u8::MAX as u16;
 
-    // The resize filter expects premultiplied channels, while muda accepts straight RGBA.
+    // Resize and the native 32-bit menu bitmap both expect premultiplied channels.
     for pixel in image.pixels_mut() {
         let [rgb @ .., alpha] = &mut pixel.0;
         let alpha = u16::from(*alpha);
@@ -51,25 +55,6 @@ fn resize_menu_icon(mut image: RgbaImage) -> RgbaImage {
             *channel = ((u16::from(*channel) * alpha + FULL_ALPHA / 2) / FULL_ALPHA) as u8;
         }
     }
-    let mut resized = DynamicImage::ImageRgba8(image)
-        .resize(
-            MENU_ICON_SIZE,
-            MENU_ICON_SIZE,
-            imageops::FilterType::Triangle,
-        )
-        .into_rgba8();
-    for pixel in resized.pixels_mut() {
-        let [rgb @ .., alpha] = &mut pixel.0;
-        let alpha = u16::from(*alpha);
-        if alpha == 0 {
-            continue;
-        }
-        for channel in rgb {
-            *channel =
-                ((u16::from(*channel) * FULL_ALPHA + alpha / 2) / alpha).min(FULL_ALPHA) as u8;
-        }
-    }
-    resized
 }
 
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
@@ -310,20 +295,27 @@ impl WidgetryTrayMenu {
 }
 
 pub(crate) struct NativeMenu {
+    // The menu can reference its item bitmaps until the native menu is destroyed.
     pub(crate) root: Menu,
     pub(crate) routes: Vec<(MenuId, String, bool)>,
+    pub(crate) bitmaps: Rc<RefCell<MenuBitmaps>>,
 }
 
 impl NativeMenu {
     pub(crate) fn new(model: &WidgetryTrayMenu) -> Result<Self, TrayFailure> {
-        let mut menu = Self {
-            root: Menu::new(),
-            routes: Vec::new(),
-        };
+        let root = Menu::new();
+        let mut routes = Vec::new();
         for entry in model.entries() {
-            let item = build_entry(entry, &mut menu.routes)?;
-            menu.root.append(item.as_ref()).map_err(menu_failure)?;
+            let item = build_entry(entry, &mut routes)?;
+            root.append(item.as_ref()).map_err(menu_failure)?;
         }
+        let bitmaps = Rc::new(RefCell::new(MenuBitmaps::new(&root, model.entries())?));
+        let menu = Self {
+            root,
+            routes,
+            bitmaps,
+        };
+        menu.bitmaps.borrow_mut().apply_system_dpi()?;
         crate::native::verify_menu(&menu.root, model.entries())?;
         Ok(menu)
     }
@@ -339,16 +331,8 @@ fn build_entry(
             routes.push((item.id().clone(), id.clone(), false));
             Box::new(item)
         }
-        TrayMenuEntry::Icon { id, icon, enabled } => {
-            let (width, height) = icon.0.dimensions();
-            let icon =
-                Icon::from_rgba(icon.0.as_raw().clone(), width, height).map_err(|source| {
-                    TrayFailure::new(
-                        TrayError::MenuIconRgba { source },
-                        ErrorFrame::new("create tray menu icon").field("item", id),
-                    )
-                })?;
-            let item = IconMenuItem::new("", *enabled, Some(icon), None);
+        TrayMenuEntry::Icon { id, enabled, .. } => {
+            let item = MenuItem::new("", *enabled, None);
             routes.push((item.id().clone(), id.clone(), false));
             Box::new(item)
         }
@@ -405,10 +389,17 @@ mod tests {
     }
 
     #[test]
+    fn retains_source_pixels_for_higher_dpi_menus() {
+        let png = encode_png(&RgbaImage::from_pixel(64, 32, image::Rgba([255; 4])));
+        let icon = TrayMenuIcon::from_png(&png).unwrap();
+        assert_eq!(icon.0.dimensions(), (64, 32));
+    }
+
+    #[test]
     fn fits_rectangular_png_in_square_menu_bitmap_without_stretching() {
         let red = image::Rgba([229, 57, 53, 255]);
         let png = encode_png(&RgbaImage::from_pixel(32, 16, red));
-        let bitmap = TrayMenuIcon::from_png(&png).unwrap().0;
+        let bitmap = TrayMenuIcon::from_png(&png).unwrap().rasterize(16);
         assert_eq!(bitmap.dimensions(), (16, 16));
         assert_eq!(bitmap.get_pixel(0, 3).0[3], 0);
         assert_eq!(*bitmap.get_pixel(0, 4), red);
@@ -421,13 +412,15 @@ mod tests {
         let pixels = RgbaImage::from_fn(32, 32, |x, _| {
             image::Rgba(if x < 16 { [255; 4] } else { [0; 4] })
         });
-        let bitmap = TrayMenuIcon::from_png(&encode_png(&pixels)).unwrap().0;
+        let bitmap = TrayMenuIcon::from_png(&encode_png(&pixels))
+            .unwrap()
+            .rasterize(16);
         let edges: Vec<_> = bitmap
             .pixels()
             .filter(|pixel| (1..255).contains(&pixel.0[3]))
             .collect();
         assert!(!edges.is_empty());
-        assert!(edges.iter().all(|pixel| pixel.0[..3] == [255; 3]));
+        assert!(edges.iter().all(|pixel| pixel.0[..3] == [pixel.0[3]; 3]));
     }
 
     #[test]

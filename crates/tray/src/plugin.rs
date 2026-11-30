@@ -183,7 +183,11 @@ fn initialize_instance(
     let registration = Registration::new(icon.id().clone(), &bridge);
     let session = menu
         .as_ref()
-        .map(|_| MenuSession::new(&icon, &bridge))
+        .map(|menu| -> Result<_, TrayFailure> {
+            let session = MenuSession::new(&icon, &bridge)?;
+            session.set_bitmaps(Some(&menu.bitmaps));
+            Ok(session)
+        })
         .transpose()?;
     let menu_registration = menu
         .as_ref()
@@ -267,6 +271,9 @@ impl TrayInstance {
         self.menu_registration = None;
         self.icon
             .set_menu(next.as_ref().map(|menu| Box::new(menu.root.clone()) as _));
+        if let Some(session) = &self.session {
+            session.set_bitmaps(next.as_ref().map(|menu| &menu.bitmaps));
+        }
         self.menu_registration = next
             .as_ref()
             .map(|menu| MenuRegistration::new(&menu.routes, &self.bridge));

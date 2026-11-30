@@ -94,7 +94,7 @@ let icon = TrayMenuIcon::from_png(include_bytes!("../assets/quit.png"))
 let quit = TrayMenuEntry::icon("quit", icon);
 ```
 
-纯图标项目只显示图标，点击时仍以其 ID 发出 `WidgetryTrayMenuClick`。图标保持源图的宽高比例，空白区域保持透明。可通过 `with_enabled` 或 `set_enabled` 禁用。PNG 解码失败时返回 `TrayFailure`。对纯图标项目调用 `set_text` 时返回错误。
+纯图标项目只显示图标，点击时仍以其 ID 发出 `WidgetryTrayMenuClick`。图标按打开菜单的显示器缩放，以 100% 缩放时的 16 × 16 像素为基准，保持源图宽高比例，空白区域透明。Windows 按图标尺寸布局菜单项。可通过 `with_enabled` 或 `set_enabled` 禁用。PNG 解码失败时返回 `TrayFailure`。对纯图标项目调用 `set_text` 时返回错误。
 
 ### 接收菜单操作
 

@@ -13,7 +13,9 @@ crossbeam-channel.workspace = true
 bevy_widgetry_diagnostics = { path = "../diagnostics", features = ["bevy"] }
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_System_Threading",
+  "Win32_UI_HiDpi",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
