@@ -15,6 +15,7 @@ use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use windows_sys::Win32::Foundation::{ERROR_NO_MEDIA_IN_DRIVE, ERROR_NOT_READY};
 
 #[derive(Resource, Clone)]
 pub struct WidgetryFileDialogBackend(pub Arc<dyn WidgetryFileDialogFileSystem>);
@@ -349,27 +350,43 @@ impl WidgetryFileDialogFileSystem for WidgetryFileDialogNativeFileSystem {
                 });
             }
         }
-        for letter in b'A'..=b'Z' {
-            let path = PathBuf::from(format!("{}:\\", char::from(letter)));
-            match fs::metadata(&path) {
-                Ok(metadata) if metadata.is_dir() => locations.push(WidgetryFileDialogLocation {
-                    name: format!("{}:", char::from(letter)),
-                    path,
-                }),
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(native_request_io(
-                        FileDialogRequestOperation::LocationMetadata,
-                        Some(path),
-                        None,
-                        error,
-                    ));
-                }
-            }
-        }
+        append_drive_locations(&mut locations, |path| {
+            fs::metadata(path).map(|metadata| metadata.is_dir())
+        })?;
         Ok(locations)
     }
+}
+
+fn append_drive_locations(
+    locations: &mut Vec<WidgetryFileDialogLocation>,
+    mut is_directory: impl FnMut(&Path) -> io::Result<bool>,
+) -> io::Result<()> {
+    for letter in b'A'..=b'Z' {
+        let letter = char::from(letter);
+        let path = PathBuf::from(format!("{letter}:\\"));
+        match is_directory(&path) {
+            Ok(true) => locations.push(WidgetryFileDialogLocation {
+                name: format!("{letter}:"),
+                path,
+            }),
+            Ok(false) => {}
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || matches!(
+                        error.raw_os_error().map(|code| code as u32),
+                        Some(ERROR_NOT_READY | ERROR_NO_MEDIA_IN_DRIVE)
+                    ) => {}
+            Err(error) => {
+                return Err(native_request_io(
+                    FileDialogRequestOperation::LocationMetadata,
+                    Some(path),
+                    None,
+                    error,
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_path(path: &Path, directory: bool, index: Option<usize>) -> io::Result<bool> {
@@ -398,6 +415,25 @@ fn validate_path(path: &Path, directory: bool, index: Option<usize>) -> io::Resu
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn drive_discovery_keeps_available_roots_when_other_drives_have_no_media() -> io::Result<()> {
+        let mut locations = Vec::new();
+        append_drive_locations(&mut locations, |path| match path.to_str() {
+            Some("D:\\" | "G:\\") => Ok(true),
+            Some("E:\\") => Err(io::Error::from_raw_os_error(ERROR_NOT_READY as i32)),
+            Some("F:\\") => Err(io::Error::from_raw_os_error(ERROR_NO_MEDIA_IN_DRIVE as i32)),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        })?;
+        assert_eq!(
+            locations,
+            [("D:", "D:\\"), ("G:", "G:\\")].map(|(name, path)| WidgetryFileDialogLocation {
+                name: name.into(),
+                path: path.into(),
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_missing_save_target_is_an_expected_candidate_without_diagnostics() {

@@ -429,7 +429,7 @@ fn apply_part(
                     .insert(ResolvedForeground(state.foreground));
             }
         }
-        if kind == PartKind::SidebarDivider {
+        if matches!(kind, PartKind::SidebarDivider | PartKind::DriveDivider) {
             let body = if world.get::<InteractionDisabled>(entity).is_some() {
                 colors.body.disabled
             } else {

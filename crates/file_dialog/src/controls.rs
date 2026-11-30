@@ -8,6 +8,8 @@ const CONTROL_GAP: f32 = 8.0;
 const SELECTION_SUMMARY_ITEMS: usize = 3;
 const LOCATION_MIN_HEIGHT: f32 = 30.0;
 const LOCATION_PADDING_Y: f32 = 4.0;
+const DRIVE_DIVIDER_HEIGHT: f32 = 1.0;
+const DRIVE_DIVIDER_GAP: f32 = 8.0;
 const OVERWRITE_PROMPT_HEIGHT: f32 = 44.0;
 
 use crate::style::{Part, PartKind};
@@ -26,6 +28,7 @@ use bevy_widgetry_scroll_area::{
     WidgetryScrollArea, WidgetryScrollAreaContent, WidgetryScrollAreaViewport,
 };
 use bevy_widgetry_text_field::WidgetryTextFieldHeadless;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -383,6 +386,54 @@ fn selection_summary(state: &WidgetryFileDialogState) -> String {
     }
 }
 
+fn drive_label(place: &WidgetryFileDialogLocation) -> Option<String> {
+    let mut components = place.path.components();
+    let (Some(Component::Prefix(prefix)), Some(Component::RootDir), None) =
+        (components.next(), components.next(), components.next())
+    else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    let letter = letter.to_ascii_uppercase();
+    let label = format!("{}:", char::from(letter));
+    (letter != b'C' && place.name.eq_ignore_ascii_case(&label)).then_some(label)
+}
+
+fn location_scene(root: Entity, label: String, path: PathBuf, font: f32) -> impl Scene {
+    bsn! {
+        @WidgetryButton {
+            @children: {Some(Box::new(bsn_list! {
+                @crate::style::text_scene(label, font) TextLayout::no_wrap()
+                Node {min_width:px(0),max_width:percent(100),overflow:Overflow::clip()}
+            }) as Box<dyn SceneList>)},
+            @content: {Some(Box::new(bsn! {
+                Node {align_items:AlignItems::Center,justify_content:JustifyContent::FlexStart}
+            }) as Box<dyn Scene>)},
+        }
+        Name("FileDialogLocation")
+        template(move |_| Ok(bevy_widgetry_core::color::WidgetryStyleOwner::<WidgetryButton>::new(root)))
+        template(move |_| Ok(LocationControl {root, path: path.clone()}))
+        Node {width:percent(100),min_height:px(LOCATION_MIN_HEIGHT),flex_shrink:0.0,
+            border:UiRect::ZERO,padding:UiRect::axes(px(LOCATION_PADDING_X),px(LOCATION_PADDING_Y)),
+            justify_content:JustifyContent::FlexStart,align_items:AlignItems::Center,overflow:Overflow::clip()}
+    }
+}
+
+fn spawn_sidebar_child(world: &mut World, root: Entity, scene: impl Scene) -> Result<Entity> {
+    bevy_widgetry_core::scene::spawn_scene(world, scene).map_err(|error| {
+        error
+            .with_context(crate::error::owner_frame(
+                world,
+                root,
+                root,
+                "file_dialog.controls.scene",
+            ))
+            .into_bevy_error()
+    })
+}
+
 fn sidebar(world: &mut World, root: Entity, state: &WidgetryFileDialogState) -> Result {
     let Some(area) = part(world, root, PartKind::Sidebar) else {
         return Ok(());
@@ -432,45 +483,51 @@ fn sidebar(world: &mut World, root: Entity, state: &WidgetryFileDialogState) -> 
     for entity in previous {
         world.despawn(entity);
     }
+    let locations = state.locations();
+    let places = ["Home", "Desktop", "Documents", "Downloads"]
+        .into_iter()
+        .filter_map(|name| locations.iter().find(|place| place.name == name));
     let mut rows = Vec::new();
-    for name in ["Home", "Desktop", "Documents", "Downloads"] {
-        if let Some(place) = state.locations().iter().find(|place| place.name == name) {
-            let label = place.name.clone();
-            let path = place.path.clone();
-            let scene = bsn! { @WidgetryButton { @children: {Some(Box::new(bsn_list! {@crate::style::text_scene(label, font) TextLayout::no_wrap() Node {min_width:px(0),max_width:percent(100),overflow:Overflow::clip()}}) as Box<dyn bevy::prelude::SceneList>)}, @content: {Some(Box::new(bsn! { Node { align_items: AlignItems::Center, justify_content: JustifyContent::FlexStart } }) as Box<dyn bevy::prelude::Scene>)}, } Name("FileDialogLocation") template(move |_| Ok(bevy_widgetry_core::color::WidgetryStyleOwner::<WidgetryButton>::new(root)))
-            template(move |_| Ok(LocationControl {root, path: path.clone()})) Node {width: percent(100), min_height: px(LOCATION_MIN_HEIGHT), flex_shrink: 0.0,border:UiRect::ZERO,padding:UiRect::axes(px(LOCATION_PADDING_X),px(LOCATION_PADDING_Y)),justify_content:JustifyContent::FlexStart,align_items:AlignItems::Center,overflow:Overflow::clip()}
-             };
-            rows.push(
-                bevy_widgetry_core::scene::spawn_scene(world, scene).map_err(|error| {
-                    error
-                        .with_context(crate::error::owner_frame(
-                            world,
-                            root,
-                            root,
-                            "file_dialog.controls.scene",
-                        ))
-                        .into_bevy_error()
-                })?,
-            );
-        }
+    for place in places {
+        rows.push(spawn_sidebar_child(
+            world,
+            root,
+            location_scene(root, place.name.clone(), place.path.clone(), font),
+        )?);
+    }
+    let drives = locations
+        .iter()
+        .filter_map(|place| drive_label(place).map(|label| (label, &place.path)))
+        .collect::<BTreeMap<_, _>>();
+    if !rows.is_empty() && !drives.is_empty() {
+        rows.push(spawn_sidebar_child(
+            world,
+            root,
+            bsn! {
+                Name("FileDialogDriveDivider")
+                template(move |_| Ok(Part {root, kind: PartKind::DriveDivider}))
+                Node {
+                    height:px(DRIVE_DIVIDER_HEIGHT),flex_shrink:0.0,align_self:AlignSelf::Stretch,
+                    margin:UiRect::axes(px(LOCATION_PADDING_X),px(DRIVE_DIVIDER_GAP))
+                }
+                BackgroundColor(Color::NONE)
+                template(|_| Ok(Pickable::IGNORE))
+            },
+        )?);
+    }
+    for (label, path) in drives {
+        rows.push(spawn_sidebar_child(
+            world,
+            root,
+            location_scene(root, label, path.clone(), font),
+        )?);
     }
     if let Some(error) = state.location_error() {
-        rows.push(
-            bevy_widgetry_core::scene::spawn_scene(
-                world,
-                crate::style::text_scene(format!("Locations unavailable: {error}"), font),
-            )
-            .map_err(|error| {
-                error
-                    .with_context(crate::error::owner_frame(
-                        world,
-                        root,
-                        root,
-                        "file_dialog.controls.scene",
-                    ))
-                    .into_bevy_error()
-            })?,
-        );
+        rows.push(spawn_sidebar_child(
+            world,
+            root,
+            crate::style::text_scene(format!("Locations unavailable: {error}"), font),
+        )?);
     }
     world.entity_mut(content).replace_children(&rows);
     world.entity_mut(area).insert(SidebarProjection {

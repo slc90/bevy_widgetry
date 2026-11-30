@@ -39,12 +39,13 @@
 | `diagnostics.rs` | 请求／后台／颜色／存储失败的领域诊断、归属与宿主传播。 |
 | `folder_shutdown.rs` | 目录读取与关闭、取消、后台资源回收协作。 |
 | `runtime.rs` | 无界面会话的状态和结果、受管异步快照、Job、存储、容量、Session 隔离与迟到回复。 |
-| `style.rs` | 真实 UI／IME／Layout、动态内容和 Theme／Owner 投影。 |
+| `style.rs` | 真实 UI／IME／Layout、侧栏位置与盘符导航、动态内容和 Theme／Owner 投影。 |
 | `window.rs` | Owned Window、Modal、Focus、Overwrite、标题与生命周期。 |
 
 ### Unit Test
 
 | 源码测试模块 | 主要测试职责 |
 |---|---|
+| `src/filesystem.rs` | 原生目录读取、驱动器可用性与候选路径校验。 |
 | `src/style.rs` | 样式刷新、字体与 Shell 的局部更新及结构恢复。 |
 | `src/runtime.rs` | 目录流容量、CPU 消费预算和异步退出的局部时序。 |

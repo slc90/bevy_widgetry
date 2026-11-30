@@ -86,6 +86,7 @@ pub(crate) enum PartKind {
     Status,
     Sidebar,
     SidebarDivider,
+    DriveDivider,
     Filename,
     FilenameSummary,
     ColumnHeader,

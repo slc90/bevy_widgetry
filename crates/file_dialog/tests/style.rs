@@ -270,7 +270,16 @@ fn compact_shell_preserves_background_preferences_and_plain_headers() {
 }
 
 #[test]
-fn sidebar_projects_only_available_backend_places_in_fixed_order() {
+fn sidebar_omits_the_drive_group_when_only_c_is_available() {
+    check_sidebar_locations(false);
+}
+
+#[test]
+fn sidebar_separates_other_drive_roots_and_navigates_to_them() {
+    check_sidebar_locations(true);
+}
+
+fn check_sidebar_locations(with_other_drives: bool) {
     let mut app = fixture();
     let root = app
         .world_mut()
@@ -284,9 +293,9 @@ fn sidebar_projects_only_available_backend_places_in_fixed_order() {
         .get::<WidgetryFileDialogState>(root)
         .unwrap()
         .token();
-    let locations = [
+    let mut locations = [
         ("Downloads", "Z:/custom-downloads"),
-        ("Disk", "C:/"),
+        ("C:", "C:/"),
         ("Desktop", "Z:/custom-desktop"),
         ("Home", "Z:/custom-home"),
     ]
@@ -295,6 +304,14 @@ fn sidebar_projects_only_available_backend_places_in_fixed_order() {
         path: path.into(),
     })
     .to_vec();
+    if with_other_drives {
+        locations.extend([("E:", "E:/"), ("Z:", "Z:/nested"), ("D:", "D:/")].map(
+            |(name, path)| WidgetryFileDialogLocation {
+                name: name.into(),
+                path: path.into(),
+            },
+        ));
+    }
     WidgetryFileDialog::deliver(
         app.world_mut(),
         root,
@@ -324,12 +341,43 @@ fn sidebar_projects_only_available_backend_places_in_fixed_order() {
         .map(|(entity, _, transform)| (entity, transform.translation.y))
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.1.total_cmp(&right.1));
-    assert_eq!(rows.len(), 3);
-    for ((entity, _), (label, path)) in rows.into_iter().zip([
+    let mut expected = vec![
         ("Home", "Z:/custom-home"),
         ("Desktop", "Z:/custom-desktop"),
         ("Downloads", "Z:/custom-downloads"),
-    ]) {
+    ];
+    if with_other_drives {
+        expected.extend([("D:", "D:/"), ("E:", "E:/")]);
+    }
+    assert_eq!(rows.len(), expected.len());
+    let dividers = app
+        .world_mut()
+        .query::<(Entity, &Name, &UiGlobalTransform, &ComputedNode)>()
+        .iter(app.world())
+        .filter(|(entity, name, _, _)| {
+            name.as_str() == "FileDialogDriveDivider" && belongs(app.world(), *entity, sidebar)
+        })
+        .map(|(entity, _, transform, node)| (entity, transform.translation.y, node.size()))
+        .collect::<Vec<_>>();
+    assert_eq!(dividers.len(), usize::from(with_other_drives));
+    if let Some((divider, divider_y, divider_size)) = dividers.first().copied() {
+        let (downloads, downloads_y) = rows[2];
+        let (first_drive, first_drive_y) = rows[3];
+        let half_height = |entity| app.world().get::<ComputedNode>(entity).unwrap().size().y / 2.0;
+        assert!(divider_size.x > divider_size.y && divider_size.y > 0.0);
+        assert!(divider_y - divider_size.y / 2.0 > downloads_y + half_height(downloads));
+        assert!(first_drive_y - half_height(first_drive) > divider_y + divider_size.y / 2.0);
+        assert_eq!(
+            app.world().get::<Pickable>(divider),
+            Some(&Pickable::IGNORE)
+        );
+        let sidebar_divider = named(&mut app, root, "FileDialogSidebarDivider");
+        assert_eq!(
+            app.world().get::<BackgroundColor>(divider),
+            app.world().get::<BackgroundColor>(sidebar_divider)
+        );
+    }
+    for ((entity, _), (label, path)) in rows.into_iter().zip(expected) {
         let labels = app
             .world_mut()
             .query::<(Entity, &Text)>()
