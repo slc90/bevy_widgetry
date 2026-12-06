@@ -535,6 +535,8 @@ B：条目{items_b} · 批次{b} · 首/末序号{first_b}/{last_b} · 进度{pr
         TextKey::Button(ButtonKey::LinkDescription) => {
             "通过默认浏览器打开 HTTP / HTTPS 地址。悬停和按下时显示下划线，禁用时无法打开。"
         }
+        TextKey::Button(ButtonKey::LocalFileLinks) => "本地文件链接（TXT 和 PNG）",
+        TextKey::Button(ButtonKey::LocalFileLinksUnavailable) => "无法准备示例文件。",
         TextKey::Button(ButtonKey::SwitchUrl) => "切换 URL",
         TextKey::Button(ButtonKey::LinkCardAction) => "打开 Bevy 指南",
         TextKey::Button(ButtonKey::LinkCardDescription) => {

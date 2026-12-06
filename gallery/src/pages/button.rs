@@ -10,6 +10,7 @@ const CONTENT_GAP: f32 = 12.0;
 const PANEL_GAP: f32 = 16.0;
 
 mod custom;
+mod file_links;
 mod hold;
 mod hold_bar;
 mod link_card;
@@ -40,7 +41,8 @@ impl Plugin for ButtonDemoPlugin {
         link_card::install(app);
         toggle_tag::install(app);
         radio_mixed::install(app);
-        app.add_systems(OnEnter(GalleryPage::Button), enter)
+        app.add_systems(Startup, file_links::prepare)
+            .add_systems(OnEnter(GalleryPage::Button), enter)
             .add_systems(OnExit(GalleryPage::Button), exit)
             .add_systems(
                 Update,
@@ -50,7 +52,10 @@ impl Plugin for ButtonDemoPlugin {
 }
 
 fn enter(world: &mut World) -> Result {
-    mount_page(world, GalleryPage::Button, bsn_list! { @scene() })?;
+    let file_urls = world
+        .get_resource::<file_links::Samples>()
+        .map(|samples| samples.urls.clone());
+    mount_page(world, GalleryPage::Button, bsn_list! { @scene(file_urls) })?;
     Ok(())
 }
 
@@ -67,7 +72,7 @@ struct ButtonDemoAction(&'static str);
 #[derive(Component)]
 struct SwitchableLink;
 
-pub(crate) fn scene() -> impl Scene {
+fn scene(file_urls: Option<[String; 2]>) -> impl Scene {
     bsn! {
         #ButtonDemo
         template(|_| Ok(ButtonDemo))
@@ -83,7 +88,7 @@ pub(crate) fn scene() -> impl Scene {
             @toggle_tag::scene()--
             @hold::scene()--
             @hold_bar::scene()--
-            @link_examples()--
+            @link_examples(file_urls)--
             @loading_example()--
             @localized(TextKey::Button(ButtonKey::RadioButton)) bevy_widgetry::text::WidgetryText--
             Node { flex_direction: FlexDirection::Column, row_gap: px(ITEM_GAP) }
@@ -196,7 +201,7 @@ fn finish_loading_shortcut(
     }
 }
 
-fn link_examples() -> impl Scene {
+fn link_examples(file_urls: Option<[String; 2]>) -> impl Scene {
     bsn! {
         Node { width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(ITEM_GAP), align_items: AlignItems::Start }
         Children [
@@ -206,6 +211,7 @@ fn link_examples() -> impl Scene {
                 Name("LinkButtonNormal") on(on_link_activated)--
             @WidgetryLinkButton { @url: {"https://bevy.org".to_owned()} }
                 InteractionDisabled Name("LinkButtonDisabled")--
+            @file_links::scene(file_urls)--
             @localized(TextKey::Button(ButtonKey::ProgrammaticUrl)) bevy_widgetry::text::WidgetryText--
             @WidgetryLinkButton { @url: {"https://www.baidu.com".to_owned()} }
                 template(|_| Ok(SwitchableLink)) Name("LinkButtonSwitchable") on(on_link_activated)--
@@ -250,7 +256,7 @@ fn on_link_activated(event: On<Activate>, mut commands: Commands) {
         if world.get::<InteractionDisabled>(entity).is_none() {
             let url =
                 WidgetryOpenUrl::url(world, entity).map_err(|error| error.into_bevy_error())?;
-            info!(?entity, url, "激活 LinkButton，发起系统浏览器请求");
+            info!(?entity, url, "激活 LinkButton，发起系统打开请求");
         }
         Ok(())
     });

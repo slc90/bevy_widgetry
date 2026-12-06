@@ -1898,6 +1898,7 @@ dependencies = [
  "bevy_widgetry_internal_log",
  "bevy_widgetry_test_utils",
  "bevy_widgetry_theme",
+ "percent-encoding",
  "rstest",
  "url",
  "winsafe",
@@ -7216,6 +7217,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "url",
  "winsafe",
 ]
 

@@ -4,6 +4,8 @@ use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Activate;
 
+mod file_uri;
+
 #[derive(SceneComponent, Default, Clone)]
 #[scene(WidgetryOpenUrlProps)]
 #[require(WidgetryButtonHeadless)]
@@ -26,36 +28,59 @@ impl WidgetryOpenUrlState {
 }
 
 #[derive(Resource)]
-struct BrowserOpener(fn(Entity, &str) -> Result<(), OpenUrlFailure>);
+struct ShellOpener(fn(&str, Option<&str>) -> winsafe::SysResult<()>);
 
-impl Default for BrowserOpener {
+impl Default for ShellOpener {
     fn default() -> Self {
-        Self(open_browser)
+        Self(open_in_shell)
     }
 }
 
-fn open_browser(root: Entity, url: &str) -> Result<(), OpenUrlFailure> {
+fn open_in_shell(target: &str, verb: Option<&str>) -> winsafe::SysResult<()> {
     winsafe::ShellExecuteEx(&winsafe::SHELLEXECUTEINFO {
         mask: winsafe::co::SEE_MASK::FLAG_NO_UI | winsafe::co::SEE_MASK::NOASYNC,
-        verb: Some("open"),
-        file: url,
+        verb,
+        file: target,
         show: winsafe::co::SW::SHOWNORMAL,
         ..default()
     })
-    .map_err(|source| {
-        failure(
-            OpenUrlError::OpenBrowser {
-                root,
-                url: url.to_owned(),
-                source,
-            },
-            "open_url.open_browser",
-        )
-    })
 }
 
-fn validate_url(root: Entity, raw: &str) -> Result<(), OpenUrlFailure> {
-    let invalid = |reason| {
+enum OpenUrlTarget<'a> {
+    Browser(&'a str),
+    File { url: &'a str, path: String },
+}
+
+impl OpenUrlTarget<'_> {
+    fn open(self, root: Entity, opener: &ShellOpener) -> Result<(), OpenUrlFailure> {
+        match self {
+            Self::Browser(url) => (opener.0)(url, Some("open")).map_err(|source| {
+                failure(
+                    OpenUrlError::OpenBrowser {
+                        root,
+                        url: url.to_owned(),
+                        source,
+                    },
+                    "open_url.open_browser",
+                )
+            }),
+            Self::File { url, path } => (opener.0)(&path, None).map_err(|source| {
+                failure(
+                    OpenUrlError::OpenFile {
+                        root,
+                        url: url.to_owned(),
+                        path,
+                        source,
+                    },
+                    "open_url.open_file",
+                )
+            }),
+        }
+    }
+}
+
+fn validate_url(root: Entity, raw: &str) -> Result<OpenUrlTarget<'_>, OpenUrlFailure> {
+    parse_url_target(raw).map_err(|reason| {
         failure(
             OpenUrlError::InvalidUrl {
                 root,
@@ -64,20 +89,29 @@ fn validate_url(root: Entity, raw: &str) -> Result<(), OpenUrlFailure> {
             },
             "open_url.validate_url",
         )
-    };
-    // The URL parser repairs missing slashes and strips controls, whereas Shell receives the original string.
-    // Reject these inputs before parsing so validation and the native request agree.
+    })
+}
+
+fn parse_url_target(raw: &str) -> Result<OpenUrlTarget<'_>, OpenUrlRejection> {
+    // The web parser repairs missing slashes and strips controls before validating.
+    // Reject these inputs before passing the original web URL to the Shell.
     if raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) || raw.contains('\\') {
-        return Err(invalid(OpenUrlRejection::UnsafeCharacters));
+        return Err(OpenUrlRejection::UnsafeCharacters);
     }
     let Some((scheme, authority)) = raw.split_once("://") else {
-        return Err(invalid(OpenUrlRejection::Incomplete));
+        return Err(OpenUrlRejection::Incomplete);
     };
+    if scheme.eq_ignore_ascii_case("file") {
+        return Ok(OpenUrlTarget::File {
+            url: raw,
+            path: file_uri::local_path(authority)?,
+        });
+    }
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return Err(invalid(OpenUrlRejection::UnsupportedScheme));
+        return Err(OpenUrlRejection::UnsupportedScheme);
     }
     if authority.is_empty() || authority.starts_with(['/', '?', '#']) {
-        return Err(invalid(OpenUrlRejection::MissingHost));
+        return Err(OpenUrlRejection::MissingHost);
     }
     let violation = std::cell::Cell::new(None);
     let check_syntax = |syntax| {
@@ -88,14 +122,14 @@ fn validate_url(root: Entity, raw: &str) -> Result<(), OpenUrlFailure> {
     let parsed = url::Url::options()
         .syntax_violation_callback(Some(&check_syntax))
         .parse(raw)
-        .map_err(|source| invalid(OpenUrlRejection::Parse(source)))?;
+        .map_err(OpenUrlRejection::Parse)?;
     if let Some(violation) = violation.get() {
-        return Err(invalid(OpenUrlRejection::Syntax(violation)));
+        return Err(OpenUrlRejection::Syntax(violation));
     }
     if !parsed.has_host() {
-        return Err(invalid(OpenUrlRejection::MissingHost));
+        return Err(OpenUrlRejection::MissingHost);
     }
-    Ok(())
+    Ok(OpenUrlTarget::Browser(raw))
 }
 
 fn missing(root: Entity, part: &'static str) -> OpenUrlFailure {
@@ -103,6 +137,10 @@ fn missing(root: Entity, part: &'static str) -> OpenUrlFailure {
 }
 
 impl WidgetryOpenUrl {
+    pub fn supports_url(url: &str) -> bool {
+        parse_url_target(url).is_ok()
+    }
+
     pub fn url(world: &World, entity: Entity) -> Result<&str, OpenUrlFailure> {
         if world.get::<Self>(entity).is_none() {
             return Err(failure(
@@ -166,25 +204,26 @@ fn activate(event: On<Activate>, mut commands: Commands) {
             return Ok(());
         }
         let url = WidgetryOpenUrl::url(world, entity).map_err(|error| error.into_bevy_error())?;
-        let opener = world.get_resource::<BrowserOpener>().ok_or_else(|| {
+        let target = validate_url(entity, url).map_err(|error| error.into_bevy_error())?;
+        let opener = world.get_resource::<ShellOpener>().ok_or_else(|| {
             failure(
                 OpenUrlError::MissingResource {
                     root: entity,
-                    resource: "BrowserOpener",
+                    resource: "ShellOpener",
                 },
                 "open_url.activate",
             )
             .into_bevy_error()
         })?;
-        if let Err(error) = (opener.0)(entity, url) {
-            error.record_handled("放弃本次系统浏览器打开请求", "请求已终止，不重试");
+        if let Err(error) = target.open(entity, opener) {
+            error.record_handled("放弃本次系统打开请求", "请求已终止，不重试");
         }
         Ok(())
     });
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<BrowserOpener>()
+    app.init_resource::<ShellOpener>()
         .register_type::<WidgetryOpenUrlState>();
 }
 
@@ -200,30 +239,12 @@ mod tests {
 
     thread_local! {
         static REQUESTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-        static ORIGINS: RefCell<Vec<std::sync::Arc<bevy_widgetry_diagnostics::ErrorOrigin>>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn fake_browser(root: Entity, url: &str) -> Result<(), OpenUrlFailure> {
+    fn failing_browser(url: &str, verb: Option<&str>) -> winsafe::SysResult<()> {
+        assert_eq!(verb, Some("open"));
         REQUESTS.with_borrow_mut(|requests| requests.push(url.to_owned()));
-        let error = failure(
-            OpenUrlError::OpenBrowser {
-                root,
-                url: url.to_owned(),
-                source: winsafe::co::ERROR::ACCESS_DENIED,
-            },
-            "test.open_browser",
-        );
-        assert_eq!(
-            *error
-                .kind()
-                .source()
-                .unwrap()
-                .downcast_ref::<winsafe::co::ERROR>()
-                .unwrap(),
-            winsafe::co::ERROR::ACCESS_DENIED
-        );
-        ORIGINS.with_borrow_mut(|origins| origins.push(error.origin().clone()));
-        Err(error)
+        Err(winsafe::co::ERROR::ACCESS_DENIED)
     }
 
     #[test]
@@ -234,12 +255,11 @@ mod tests {
             let mut app = scene_app();
             app.add_plugins(crate::WidgetryButtonPlugin);
             app.set_error_handler(ErrorCapture::handler());
-            app.insert_resource(BrowserOpener(fake_browser));
+            app.insert_resource(ShellOpener(failing_browser));
             let parent = app.world_mut().spawn_scene(bsn! { Node Children [@WidgetryOpenUrl { @url: {"https://www.baidu.com".to_owned()} }] }).unwrap().id();
             let root = app.world().get::<Children>(parent).unwrap()[0];
             app.update();
             REQUESTS.with_borrow_mut(Vec::clear);
-            ORIGINS.with_borrow_mut(Vec::clear);
             errors.run(|| {
             WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, "https://www.google.com").unwrap();
             app.update();
@@ -265,44 +285,64 @@ mod tests {
             });
         });
         assert!(errors.take_records().is_empty());
-        ORIGINS.with_borrow(|origins| {
-            assert_eq!(origins.len(), 2);
-            assert_ne!(origins[0].id(), origins[1].id());
-            for origin in origins {
-                assert_eq!(
-                    logs.diagnostic_records(origin.id(), DiagnosticPhase::Source)
-                        .len(),
-                    1
-                );
-                let handled = logs.diagnostic_records(origin.id(), DiagnosticPhase::Handled);
-                assert_eq!(handled.len(), 1);
-                assert!(
-                    handled[0]
-                        .fields
-                        .get("action")
-                        .unwrap()
-                        .contains("放弃本次系统浏览器打开请求")
-                );
-            }
-        });
+        let records = logs.records();
         assert!(
-            !logs
-                .records()
+            records
                 .iter()
-                .any(|record| record.level == bevy::log::Level::WARN)
+                .all(|record| record.level != bevy::log::Level::WARN)
         );
+        let diagnostics: Vec<_> = records
+            .iter()
+            .filter(|record| record.phase().is_some())
+            .collect();
+        assert_eq!(diagnostics.len(), 4);
+        let (pairs, _) = diagnostics.as_chunks::<2>();
+        let mut errors = pairs.iter().map(|[source, handled]| {
+            assert_eq!(source.phase(), Some(DiagnosticPhase::Source));
+            assert_eq!(handled.phase(), Some(DiagnosticPhase::Handled));
+            assert_eq!(source.fields["error_id"], handled.fields["error_id"]);
+            assert!(handled.fields["action"].contains("放弃本次系统打开请求"));
+            &source.fields["error_id"]
+        });
+        assert_ne!(errors.next().unwrap(), errors.next().unwrap());
     }
 
-    fn successful_browser(_: Entity, url: &str) -> Result<(), OpenUrlFailure> {
-        REQUESTS.with_borrow_mut(|requests| requests.push(url.to_owned()));
+    fn successful_shell(target: &str, verb: Option<&str>) -> winsafe::SysResult<()> {
+        assert_eq!(verb, target.starts_with("https://").then_some("open"));
+        REQUESTS.with_borrow_mut(|requests| requests.push(target.to_owned()));
         Ok(())
+    }
+
+    #[test]
+    fn file_open_failure_retains_uri_path_and_windows_error() {
+        fn missing_file(path: &str, verb: Option<&str>) -> winsafe::SysResult<()> {
+            assert_eq!(path, r"C:\Notes\中文 #1%20+[草稿].txt");
+            assert_eq!(verb, None);
+            Err(winsafe::co::ERROR::FILE_NOT_FOUND)
+        }
+
+        let raw = "file:///C:/Notes/%E4%B8%AD%E6%96%87%20%231%2520+[草稿].txt";
+        let root = Entity::PLACEHOLDER;
+        let error = validate_url(root, raw)
+            .unwrap()
+            .open(root, &ShellOpener(missing_file))
+            .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            OpenUrlError::OpenFile { root: target, url, path, .. }
+                if *target == root && url == raw && path == r"C:\Notes\中文 #1%20+[草稿].txt"
+        ));
+        assert_eq!(
+            error.kind().source().unwrap().downcast_ref(),
+            Some(&winsafe::co::ERROR::FILE_NOT_FOUND)
+        );
     }
 
     #[test]
     fn successful_requests_and_queued_disabled_or_despawned_cancellations_are_silent() {
         let mut app = scene_app();
         app.add_plugins(crate::WidgetryButtonPlugin);
-        app.insert_resource(BrowserOpener(successful_browser));
+        app.insert_resource(ShellOpener(successful_shell));
         let root = app
             .world_mut()
             .spawn_scene(bsn! { @WidgetryOpenUrl { @url: {"https://example.com".to_owned()} } })
@@ -313,8 +353,11 @@ mod tests {
         logs.run(|| {
             app.world_mut().trigger(Activate { entity: root });
             app.world_mut().flush();
-            REQUESTS
-                .with_borrow(|requests| assert_eq!(requests.as_slice(), ["https://example.com"]));
+            for uri in ["file:///C:/Notes/", "file:///C:/"] {
+                WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, uri).unwrap();
+                app.world_mut().trigger(Activate { entity: root });
+                app.world_mut().flush();
+            }
             app.world_mut().commands().queue(move |world: &mut World| {
                 world.entity_mut(root).insert(InteractionDisabled);
             });
@@ -325,7 +368,12 @@ mod tests {
             });
             app.world_mut().trigger(Activate { entity: root });
             app.world_mut().flush();
-            REQUESTS.with_borrow(|requests| assert_eq!(requests.len(), 1));
+            REQUESTS.with_borrow(|requests| {
+                assert_eq!(
+                    requests.as_slice(),
+                    ["https://example.com", r"C:\Notes\", r"C:\"]
+                );
+            });
             assert!(logs.records().is_empty());
         });
     }
@@ -342,7 +390,7 @@ mod tests {
             let mut app = picking_app();
             app.add_plugins(crate::WidgetryButtonPlugin);
             add_keyboard_dispatch(&mut app);
-            app.insert_resource(BrowserOpener(successful_browser));
+            app.insert_resource(ShellOpener(successful_shell));
             REQUESTS.with_borrow_mut(Vec::clear);
             let window = app
                 .world_mut()
@@ -400,13 +448,13 @@ mod tests {
             WidgetryOpenUrl::set_url(
                 &mut app.world_mut().commands(),
                 root,
-                "https://example.org/final",
+                "file://localhost/C:/Notes/中文%20%25.txt",
             );
             app.world_mut().trigger(Activate { entity: root });
             app.world_mut().flush();
             REQUESTS.with_borrow(|r| {
                 assert_eq!(r.len(), 4);
-                assert_eq!(r.last().unwrap(), "https://example.org/final");
+                assert_eq!(r.last().unwrap(), r"C:\Notes\中文 %.txt");
             });
             app.world_mut()
                 .entity_mut(parent)
@@ -422,7 +470,7 @@ mod tests {
             click(&mut app, PointerButton::Primary);
             REQUESTS.with_borrow(|r| {
                 assert_eq!(r.len(), 5);
-                assert_eq!(r.last().unwrap(), "https://example.org/final");
+                assert_eq!(r.last().unwrap(), r"C:\Notes\中文 %.txt");
             });
         }
     }
@@ -437,7 +485,7 @@ mod tests {
             .spawn_scene(bsn! { @WidgetryOpenUrl { @url: {"https://example.com".to_owned()} } })
             .unwrap()
             .id();
-        app.world_mut().remove_resource::<BrowserOpener>();
+        app.world_mut().remove_resource::<ShellOpener>();
         let errors = ErrorCapture::default();
         errors.run(|| {
             app.world_mut().trigger(Activate { entity: root });
@@ -457,7 +505,7 @@ mod tests {
             .next()
             .unwrap();
         assert!(
-            matches!(diagnostic.source().unwrap().downcast_ref::<OpenUrlError>().unwrap(), OpenUrlError::MissingResource { root: target, resource: "BrowserOpener" } if *target==root)
+            matches!(diagnostic.source().unwrap().downcast_ref::<OpenUrlError>().unwrap(), OpenUrlError::MissingResource { root: target, resource: "ShellOpener" } if *target==root)
         );
         app.world_mut()
             .entity_mut(root)

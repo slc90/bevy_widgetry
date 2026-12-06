@@ -10,6 +10,7 @@ bevy_widgetry_theme = { path = "../theme" }
 bevy_widgetry_internal_log = { path = "../internal_log" }
 bevy.workspace = true
 url.workspace = true
+percent-encoding.workspace = true
 winsafe = { workspace = true, features = ["advapi", "shell"] }
 bevy_widgetry_core = { path = "../core" }
 bevy_widgetry_cursor = { path = "../cursor" }

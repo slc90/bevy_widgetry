@@ -1,6 +1,6 @@
 # Button
 
-Button 提供默认按钮、链接按钮，以及可以自由组合外观的按钮行为。普通按钮的内容由调用方提供；链接按钮显示目标 URL，并在激活时请求系统浏览器打开。
+Button 提供默认按钮、链接按钮，以及可以自由组合外观的按钮行为。普通按钮的内容由调用方提供。链接按钮显示 URL 原文，激活时由系统打开网页或本地文件。
 
 本页示例使用以下导入，应用安装 `WidgetryButtonPlugin`。`root` 表示按钮根实体，不是内部文字或旋转指示器。
 
@@ -185,7 +185,7 @@ WidgetryOpenUrl::set_url(
 );
 ```
 
-修改 URL 不触发浏览器、不产生 `Activate`。默认文字在后续展示更新中同步。`WidgetryOpenUrl::url(world, link_root)` 读取当前已提交地址；`set_url_in_world` 同步返回是否实际改变。
+修改 URL 只提交地址，默认文字在后续展示更新中同步。`WidgetryOpenUrl::url(world, link_root)` 读取当前已提交地址，`set_url_in_world` 同步返回是否实际改变。
 
 ### 配置链接颜色
 
@@ -203,9 +203,21 @@ bsn! {
 
 链接覆盖类型支持四态文字颜色，也有 `get`、`set`、`clear` 及同步入口。
 
-### 处理链接边界
+### 链接目标
 
-地址必须是包含主机的完整 HTTP(S) URL；相对路径、空白、控制字符、反斜杠及其他协议会被拒绝，原 URL 保持不变。浏览器请求执行时读取当前 URL，并重新检查目标是否仍存在、是否禁用。模块不跟踪网页加载结果，也不自动重试或弹出错误窗口。
+| 地址 | 打开方式 |
+| --- | --- |
+| 带主机的完整 `http://` 或 `https://` | 系统默认浏览器 |
+| `file:///C:/Notes/report.txt` 或 `file://localhost/C:/Notes/report.txt` | Windows 默认文件关联 |
+| `file:///C:/Notes/` | Windows 默认目录处理程序（通常为文件资源管理器） |
+
+协议名和 `localhost` 匹配时忽略 ASCII 大小写。文件 URI 使用盘符绝对路径和 `/` 分隔符，路径段按 UTF-8 解码一次。比如 `file:///C:/Notes/报告%20%231%25.txt` 会打开 `C:\Notes\报告 #1%.txt`。文件路径中的 `#` 和 `%` 分别写成 `%23` 和 `%25`。已持有 Windows 路径的 Rust 调用方可以使用 `url::Url::from_file_path` 生成 URI，再用 `WidgetryOpenUrl::supports_url` 检查其是否符合这里的规则。
+
+地址中的原样空白、控制字符和反斜杠会被拒绝。文件 URI 还会拒绝其他主机、端口、凭据、UNC、相对路径、查询、片段、错误的 `%` 转义和无效的 UTF-8。解码后每段须为普通 Windows 名称，编码后的分隔符、设备名、备用数据流和 `.`／`..` 路径段也会被拒绝。
+
+Markdown 等调用方可以通过 `WidgetryOpenUrl::supports_url(&str)` 判断是否提供点击打开，检查失败时仍可将原地址呈现为可选择、可复制的文本。该检查仅验证地址格式。构造或更新时传入非法地址会返回 `OpenUrlError::InvalidUrl`，其中的 `reason` 可供调用方匹配。更新失败时保留原地址。
+
+链接请求执行时读取当前 URL，并检查目标是否仍存在、是否禁用。文件是否存在、采用何种关联程序由 Windows 在打开时决定。原生打开失败保留 Windows 错误来源，单次请求在记录诊断后结束。
 
 默认链接文字由控件管理。需要“打开帮助”这样的标签时，使用下面的 OpenUrl 组合，而不是改写内部 Text。
 

@@ -17,6 +17,8 @@ pub(crate) struct GalleryAssetPlugin;
 
 pub(crate) const TRAY_ICON: &[u8] = include_bytes!("assets/icons/widget_gallery_exe.ico");
 pub(crate) const TRAY_EXIT_ICON: &[u8] = include_bytes!("assets/icons/tray-power-off.png");
+pub(crate) const FILE_LINK_SAMPLE_IMAGE: &[u8] =
+    include_bytes!("assets/icons/widget_gallery_taskbar.png");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum GalleryIcon {

@@ -33,9 +33,35 @@ fn invalid_urls_keep_rejection_parser_source_and_original_state() {
         ("https://", "host"),
         ("https://example.com:99999", "parse"),
         ("https://example.com/%GG", "syntax"),
+        ("file:///C:/notes.txt#top", "suffix"),
+        ("file:///C:/notes.txt?view", "suffix"),
+        ("file://server/share/notes.txt", "authority"),
+        ("file://127.0.0.1/C:/notes.txt", "authority"),
+        ("file://localhost:80/C:/notes.txt", "authority"),
+        ("file://user@localhost/C:/notes.txt", "authority"),
+        ("file:///%2fserver/share/notes.txt", "path"),
+        ("file:////server/share/notes.txt", "path"),
+        ("file:///C:notes.txt", "path"),
+        ("file:///notes.txt", "path"),
+        ("file:///C:/a//notes.txt", "path"),
+        ("file:///C:/a/%2e%2E/notes.txt", "path"),
+        ("file:///C:/a%2Fnotes.txt", "path"),
+        ("file:///C:/a%5cnotes.txt", "path"),
+        ("file:///C:/notes.txt%00", "path"),
+        ("file:///C:/notes.txt%3aads", "path"),
+        ("file:///C:/NuL.txt", "path"),
+        ("file:///C:/CON%20.txt", "path"),
+        ("file:///C:/COM%C2%B9.txt", "path"),
+        ("file:///C:/notes.txt%20", "path"),
+        ("file:///C:/notes.txt.", "path"),
+        ("file:///C:/bad%2", "syntax"),
+        ("file:///C:/bad%GG.txt", "syntax"),
+        ("file:///C:/bad%FF.txt", "encoding"),
     ] {
         let logs = LogCapture::default();
         logs.run(|| {
+            assert!(!WidgetryOpenUrl::supports_url(raw));
+            assert!(logs.records().is_empty());
             let failure: OpenUrlFailure =
                 WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, raw).unwrap_err();
             let OpenUrlError::InvalidUrl {
@@ -54,11 +80,18 @@ fn invalid_urls_keep_rejection_parser_source_and_original_state() {
                     | ("incomplete", OpenUrlRejection::Incomplete)
                     | ("scheme", OpenUrlRejection::UnsupportedScheme)
                     | ("host", OpenUrlRejection::MissingHost)
+                    | ("suffix", OpenUrlRejection::FileQueryOrFragment)
+                    | ("authority", OpenUrlRejection::UnsupportedFileAuthority)
+                    | ("path", OpenUrlRejection::InvalidFilePath)
+                    | ("encoding", OpenUrlRejection::InvalidFilePathEncoding(_))
                     | ("parse", OpenUrlRejection::Parse(_))
                     | ("syntax", OpenUrlRejection::Syntax(_))
             ));
             if expected == "parse" {
                 assert!(reason.source().unwrap().is::<url::ParseError>());
+            }
+            if expected == "encoding" {
+                assert!(reason.source().unwrap().is::<std::str::Utf8Error>());
             }
             assert_eq!(
                 WidgetryOpenUrl::url(app.world(), root).unwrap(),

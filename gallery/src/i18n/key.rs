@@ -360,6 +360,8 @@ pub(crate) enum ButtonKey {
     FinishLoading,
     LinkButton,
     LinkDescription,
+    LocalFileLinks,
+    LocalFileLinksUnavailable,
     LinkCardAction,
     LinkCardDescription,
     LinkCardSwitch,

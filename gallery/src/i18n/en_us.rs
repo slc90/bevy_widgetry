@@ -497,6 +497,8 @@ B: items {items_b} · batches {b} · first/last sequence {first_b}/{last_b} · p
         TextKey::Button(ButtonKey::LinkDescription) => {
             "Open an HTTP / HTTPS URL in the default browser. Hover or press to underline; disabled links cannot open."
         }
+        TextKey::Button(ButtonKey::LocalFileLinks) => "Local file links (TXT and PNG)",
+        TextKey::Button(ButtonKey::LocalFileLinksUnavailable) => "Sample files are unavailable.",
         TextKey::Button(ButtonKey::SwitchUrl) => "Switch URL",
         TextKey::Button(ButtonKey::LinkCardAction) => "Open the Bevy guide",
         TextKey::Button(ButtonKey::LinkCardDescription) => "Custom link card: click or press Enter / Space to open. Changing its destination does not open a browser.",

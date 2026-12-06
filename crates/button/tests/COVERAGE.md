@@ -21,7 +21,7 @@
 - 配色优先级为 Loading > Disabled > Pressed > Hover > Normal；Loading 使用 Normal 配色，恢复时按剩余禁用理由和交互状态投影。
 - 官方 Activate 的 Mouse／Keyboard 语义、取消／拖出边界与焦点归属不重复；外部原生 ButtonPlugin 不造成双重激活。
 - 颜色更新同步投影到受管理内容，保持调用方布局与 Children；Link URL 保留输入原文，非法请求不部分提交。
-- 链接打开失败保留原始错误来源及诊断，不访问真实网页。
+- HTTP(S) 原文与文件 URI 解码后的盘符路径分别传给系统打开入口。打开失败保留原始错误来源及诊断，测试以替身接收打开请求。
 
 ## Couplings
 - Loading × Disabled／Pointer；Theme／Override × 内容前景；URL／Text × 真实链接输入与队列时机。
@@ -35,9 +35,9 @@
 | `diagnostics.rs` | 状态、颜色和托管部件的领域诊断与 Scene／Command 传播。 |
 | `headless.rs` | 无默认视觉的 Button、真实 Picking／Keyboard、Disabled 和激活契约。 |
 | `link_button.rs` | 链接文字、URL 提交、样式和真实布局。 |
-| `link_diagnostics.rs` | 非法链接及颜色请求的原因链与诊断身份。 |
+| `link_diagnostics.rs` | 不受支持的 URI、非法文件路径及颜色请求的原因链与诊断身份。 |
 | `loading.rs` | Loading 生命周期、禁用理由、动画／内容与输入守卫。 |
-| `open_url.rs` | Headless 链接组合、公开 URL 更新和非法请求拒绝。 |
+| `open_url.rs` | Headless 链接组合、网页与文件 URI 的公开更新和原文展示。 |
 | `optional_loading.rs` | 独立 Headless + Loading API、通知、输入和错误处理。 |
 | `widgetry_button.rs` | 默认 Button 的交互状态、Theme／颜色覆盖和内容传播。 |
 

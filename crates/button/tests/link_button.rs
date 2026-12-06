@@ -311,7 +311,7 @@ fn deferred_errors_reach_host_handler_and_invalid_scenes_are_cleaned() {
             .world_mut()
             .commands()
             .spawn_scene_with_error_handler(
-                bsn! { @WidgetryLinkButton { @url: {"file:///C:/secret".to_owned()} } },
+                bsn! { @WidgetryLinkButton { @url: {"file://server/share/secret".to_owned()} } },
             )
             .id();
         WidgetryOpenUrl::set_url(&mut app.world_mut().commands(), root, "https://");

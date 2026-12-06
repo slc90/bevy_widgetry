@@ -32,6 +32,8 @@ bevy_remote.workspace = true
 winsafe = { workspace = true, features = ["dwm"] }
 futures-timer.workspace = true
 futures-util.workspace = true
+tempfile.workspace = true
+url.workspace = true
 
 [build-dependencies]
 tracing.workspace = true
@@ -43,7 +45,6 @@ workspace = true
 
 [dev-dependencies]
 image.workspace = true
-tempfile.workspace = true
 bevy_widgetry_test_utils = { path = "../crates/test_utils" }
 ureq.workspace = true
 

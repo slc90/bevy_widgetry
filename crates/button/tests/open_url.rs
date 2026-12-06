@@ -32,6 +32,7 @@ fn custom_link_uses_only_behavior_and_preserves_application_content() {
         "http://localhost:8080/help",
         "https://[::1]:8443/a?b=c#d",
     ] {
+        assert!(WidgetryOpenUrl::supports_url(raw));
         assert!(WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, raw).unwrap());
         assert_eq!(WidgetryOpenUrl::url(app.world(), root).unwrap(), raw);
         assert!(!WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, raw).unwrap());
@@ -98,7 +99,7 @@ fn invalid_capabilities_and_queued_updates_preserve_the_url() {
     );
     app.set_error_handler(ErrorCapture::handler());
     let errors = ErrorCapture::default();
-    WidgetryOpenUrl::set_url(&mut app.world_mut().commands(), root, "file:///C:/invalid");
+    WidgetryOpenUrl::set_url(&mut app.world_mut().commands(), root, "file:///C:invalid");
     assert!(errors.take_records().is_empty());
     errors.run(|| app.world_mut().flush());
     let records = errors.take_records();
@@ -112,4 +113,32 @@ fn invalid_capabilities_and_queued_updates_preserve_the_url() {
         "https://example.com"
     );
     assert!(app.world().get::<Children>(root).is_none());
+}
+
+#[test]
+fn file_uri_is_committed_and_displayed_verbatim_on_spawn_and_update() {
+    let mut app = scene_app();
+    app.add_plugins(WidgetryButtonPlugin);
+    let initial = "FILE://LOCALHOST/c:/Notes/中文%20%23%25.txt";
+    assert!(WidgetryOpenUrl::supports_url(initial));
+    let root = app
+        .world_mut()
+        .spawn_scene(
+            bsn! { @bevy_widgetry_button::WidgetryLinkButton { @url: {initial.to_owned()} } },
+        )
+        .unwrap()
+        .id();
+    let label = app.world().get::<Children>(root).unwrap()[0];
+    app.update();
+    assert_eq!(WidgetryOpenUrl::url(app.world(), root).unwrap(), initial);
+    assert_eq!(app.world().get::<Text>(label).unwrap().0, initial);
+    assert!(!WidgetryOpenUrl::set_url_in_world(app.world_mut(), root, initial).unwrap());
+
+    let next = "file:///D:/Notes/CON%E3%80%80.txt";
+    assert!(WidgetryOpenUrl::supports_url(next));
+    WidgetryOpenUrl::set_url(&mut app.world_mut().commands(), root, next);
+    assert_eq!(WidgetryOpenUrl::url(app.world(), root).unwrap(), initial);
+    app.update();
+    assert_eq!(WidgetryOpenUrl::url(app.world(), root).unwrap(), next);
+    assert_eq!(app.world().get::<Text>(label).unwrap().0, next);
 }
