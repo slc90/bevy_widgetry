@@ -440,7 +440,7 @@ impl crate::CanvasText {
             crate::CanvasTextAlign::End => (size.x * 0.5, "end"),
         };
         let mut svg = format!(
-            "<text transform=\"{matrix}\" xml:space=\"preserve\" font-family=\"CanvasDefault, Smiley Sans Oblique, sans-serif\" font-size=\"{}\" text-anchor=\"{anchor}\" {}>",
+            "<text transform=\"{matrix}\" xml:space=\"preserve\" font-family=\"CanvasDefault, Lumi Stellune, sans-serif\" font-size=\"{}\" text-anchor=\"{anchor}\" {}>",
             style.font_size,
             color("fill", style.color)
         );

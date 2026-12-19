@@ -29,7 +29,7 @@ let font: Handle<Font> = asset_server.load(BuiltinFont::Default.path());
 let emoji: Handle<Font> = asset_server.load(BuiltinFont::Emoji.path());
 ```
 
-`Default` 是默认 CJK 字体，`Emoji` 提供彩色表情字体。希望直接配置应用字体时，使用 [Core](core.md) 的默认字体能力，避免为每段文字重复建立字体列表。
+`Default` 是内置的微光黑（Lumi Stellune），`Emoji` 是 Noto Color Emoji。分发应用时请附带[内建字体的版权与许可声明](../../crates/asset/LICENSES/README.md)中列出的相应许可文件。希望直接配置应用字体时，使用 [Core](core.md) 的默认字体能力，避免为每段文字重复建立字体列表。
 
 ## 图标资源
 

@@ -1,11 +1,13 @@
 # 内建字体来源
 
-`SmileySans-Oblique.ttf` 使用 Smiley Sans / 得意黑 v2.0.1 官方发布包中的未修改字体。
+## 微光黑（Lumi Stellune）
 
-- 发布页：https://github.com/atelier-anchor/smiley-sans/releases/tag/v2.0.1
-- 发布包：https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip
-- 原始许可证：https://github.com/atelier-anchor/smiley-sans/blob/v2.0.1/LICENSE
-- 随附许可证：`SmileySans-OFL-1.1.txt`
+`LumiStellune.ttf` 取自微光黑 v1.0.0，未作修改，采用 SIL Open Font License 1.1。
+
+- 发布页：https://github.com/slc90/lumi-stellune/releases/tag/v1.0.0
+- 上游字体与许可：https://github.com/slc90/lumi-stellune/blob/v1.0.0/THIRD-PARTY.md
+- 随附许可证：`LumiStellune-OFL-1.1.txt`
+- 字体 SHA-256：`eb243f61394bfa097aef5100e2c17eb42aee5e5d2d8aa6342aab5d812cc92850`
 
 ## Noto Color Emoji
 

@@ -1,3 +1,11 @@
+Copyright (c) 2026 Lumi Stellune contributors (adaptation).
+Copyright © 2022–2024 atelierAnchor. All rights reserved.
+Copyright (c) 2022 by 銀河鉄道の鬼鬼ちゃん (Smiley Moon).
+Copyright 2014-2025 Adobe (http://www.adobe.com/), with Reserved Font
+Name 'Source'. Source is a trademark of Adobe in the United States
+and/or other countries.
+Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+Includes contributions from the Plangothic Project (OFL 1.1).
 Copyright (c) 2022--2024, atelierAnchor <https://atelier-anchor.com>,
 with Reserved Font Name <Smiley> and <得意黑>.
 
@@ -18,7 +26,7 @@ with others.
 
 The OFL allows the licensed fonts to be used, studied, modified and
 redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded, 
+fonts, including any derivative works, can be bundled, embedded,
 redistributed and/or sold with any software provided that any reserved
 names are not used by derivative works. The fonts and derivatives,
 however, cannot be released under any other type of license. The
